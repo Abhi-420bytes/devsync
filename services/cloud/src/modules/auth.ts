@@ -61,7 +61,7 @@ export function authRoutes(deps: Deps): RouteDef[] {
       method: 'POST', url: '/v1/auth/register', auth: 'public', resource: 'none', status: 202,
       body: z.strictObject({ email: Email, password: z.string().max(1000), displayName: z.string().trim().min(1).max(100) }),
       handler: async ({ body, reply, ip }) => {
-        limit(deps, reply, 'register', ip);
+        await limit(deps, reply, 'register', ip);
         const problem = passwordProblem(body.password);
         if (problem) throw new DevSyncError('invalid_input', problem);
         const email = normalizeEmail(body.email);
@@ -105,8 +105,8 @@ export function authRoutes(deps: Deps): RouteDef[] {
       body: z.strictObject({ email: Email }),
       handler: async ({ body, reply, ip }) => {
         const email = normalizeEmail(body.email);
-        limit(deps, reply, 'reset', ip);
-        limit(deps, reply, 'reset', `email:${email}`);
+        await limit(deps, reply, 'reset', ip);
+        await limit(deps, reply, 'reset', `email:${email}`);
         await deps.tdb.run(ANONYMOUS, async (tx) => {
           const rows = await tx.query<{ id: string }>('SELECT id FROM users WHERE email_normalized = $1 AND email_verified_at IS NULL AND disabled_at IS NULL', [email]);
           if (!rows[0]) return;
@@ -122,8 +122,8 @@ export function authRoutes(deps: Deps): RouteDef[] {
       body: z.strictObject({ email: Email, password: z.string().max(1000) }),
       handler: async ({ body, reply, ip, userAgent }) => {
         const email = normalizeEmail(body.email);
-        limit(deps, reply, 'login', ip);
-        limit(deps, reply, 'loginAccount', email);
+        await limit(deps, reply, 'login', ip);
+        await limit(deps, reply, 'loginAccount', email);
         const user = await deps.tdb.run(ANONYMOUS, async (tx) =>
           (await tx.query<{ id: string; password_hash: string; display_name: string; email_verified_at: Date | null; disabled_at: Date | null }>(
             'SELECT id, password_hash, display_name, email_verified_at, disabled_at FROM users WHERE email_normalized = $1', [email],
@@ -160,8 +160,8 @@ export function authRoutes(deps: Deps): RouteDef[] {
       body: z.strictObject({ email: Email }),
       handler: async ({ body, reply, ip }) => {
         const email = normalizeEmail(body.email);
-        limit(deps, reply, 'reset', ip);
-        limit(deps, reply, 'reset', `email:${email}`);
+        await limit(deps, reply, 'reset', ip);
+        await limit(deps, reply, 'reset', `email:${email}`);
         await deps.tdb.run(ANONYMOUS, async (tx) => {
           const rows = await tx.query<{ id: string }>('SELECT id FROM users WHERE email_normalized = $1 AND disabled_at IS NULL', [email]);
           if (!rows[0]) return;

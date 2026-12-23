@@ -5,6 +5,7 @@ import { ProjectRole, ProjectSettings } from '@devsync/shared-types';
 import { z } from 'zod';
 import { dbIdentity, route, type Deps, type RouteDef } from '../http/types.js';
 import { audit, iso, one, requireProject } from './common.js';
+import { billingEvent } from './plans.js';
 
 async function assertAnotherProjectOwner(tx: Queryable, projectId: string, exceptUserId: string): Promise<void> {
   const rows = await tx.query<{ n: number }>("SELECT count(*)::int AS n FROM project_members WHERE project_id = $1 AND role = 'OWNER' AND status = 'active' AND user_id <> $2", [projectId, exceptUserId]);
@@ -62,6 +63,7 @@ export function projectRoutes(deps: Deps): RouteDef[] {
           const { orgId } = await requireProject(tx, auth, params.get('projectId'), 'project.delete');
           await tx.query('UPDATE projects SET deleted_at = now() WHERE id = $1', [params.get('projectId')]);
           await tx.query("UPDATE project_invitations SET status = 'revoked', revoked_at = now(), revoked_by = $2 WHERE project_id = $1 AND status = 'pending'", [params.get('projectId'), auth.userId]);
+          await billingEvent(tx, deps, orgId, 'project.deleted', { projectId: params.get('projectId') });
           await audit(tx, deps, { orgId, projectId: params.get('projectId'), auth, action: 'project.deleted', targetType: 'project', targetId: params.get('projectId'), ip });
         });
         return undefined;

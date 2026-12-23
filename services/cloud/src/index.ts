@@ -3,3 +3,4 @@ export { DEFAULT_PASSWORD_PARAMS, DEFAULT_RATE_LIMITS, DEFAULT_TTL, type CloudCo
 export { MemoryMailer, ConsoleMailer, FileMailer, type Mailer, type Mail } from './mailer.js';
 export { deviceTokenProof } from './modules/devices.js';
 export type { RouteDef, ResourceKind, AuthMode } from './http/types.js';
+export { verifySignature, signBody, BillingDispatcher, MAX_ATTEMPTS, type Limits } from './modules/plans.js';

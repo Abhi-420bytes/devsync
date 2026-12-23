@@ -17,7 +17,7 @@ It can't read project content: events are encrypted on developers' machines with
 - A TLS-terminating reverse proxy (Caddy, nginx, a cloud load balancer) in front of it.
   - The cloud listens on plain HTTP on `127.0.0.1` by default. It turns on `Secure` cookies when `DEVSYNC_CLOUD_PUBLIC_URL` starts with `https://`.
   - Daemons refuse plain HTTP to anything but localhost.
-- **One instance.** Real-time notices (new events, revoked devices) go through an in-process hub, and rate limits are in memory. Running several instances behind a load balancer needs the Phase 10 work.
+- **One instance, or several on PostgreSQL** (see *Several instances* below).
 
 ## Database setup
 
@@ -48,6 +48,10 @@ Migrations are forward-only and run on start (`schema_migrations` records them).
 | `DEVSYNC_CLOUD_MAIL` | `console` | `console` prints emails to the log; `file:<path>` appends them to a file |
 | `DEVSYNC_WEB_ROOT` | `apps/web/out` | Dashboard pages (`pnpm build:web`) |
 | `DEVSYNC_LOG_LEVEL` | `info` | Logs are JSON; secrets are redacted before writing |
+| `DEVSYNC_CLOUD_MULTI_INSTANCE` | unset | `1` when several instances share the database (needs `DATABASE_URL`) |
+| `DEVSYNC_CLOUD_DEFAULT_LIMITS` | unset (no limits) | JSON limits for organizations without a plan, e.g. `{"projects":3,"members":5,"eventsPerMonth":100000}` |
+| `DEVSYNC_OPERATOR_TOKEN` | unset (no operator API) | Bearer token for `/v1/operator/…`, at least 32 characters |
+| `DEVSYNC_BILLING_WEBHOOK_URL` / `…_SECRET` | unset (no notices) | Where billing notices go (https), and the signing secret (at least 32 characters) |
 
 ```sh
 DATABASE_URL=… DEVSYNC_CLOUD_PUBLIC_URL=https://devsync.example.com pnpm cloud
@@ -55,12 +59,40 @@ DATABASE_URL=… DEVSYNC_CLOUD_PUBLIC_URL=https://devsync.example.com pnpm cloud
 
 **Email.** There is no SMTP sender yet. Verification, password reset and invitation emails go to the log or a file, so an operator has to deliver them by hand or with a relay that reads the file. Treat that file as secret: the links in it are single-use credentials.
 
+## Several instances
+
+Set `DEVSYNC_CLOUD_MULTI_INSTANCE=1` on every instance, all with the same `DATABASE_URL`, JWT key and IP salt. Put them behind a load balancer that checks `GET /readyz`, which answers 503 when that instance can't reach the database.
+
+- **Real-time notices** go through PostgreSQL `LISTEN`/`NOTIFY`. Each instance keeps one extra connection for this. A pooler in transaction mode (PgBouncer) doesn't pass `LISTEN` through, so point the instances at PostgreSQL directly, or use session mode.
+- **Rate limits** are shared through the `rate_limit_buckets` table.
+- **Billing notices** are claimed row by row, so any number of instances can send them without duplicates.
+
+## Plans, limits and billing
+
+The cloud enforces limits; it doesn't sell anything. You set an organization's plan, and your billing system hears about changes.
+
+- **Limits** are projects, members (pending invitations hold a seat) and synced events per month. Over a limit, the request gets `402 limit_reached`. Developers' daemons keep events that are over the monthly allowance and send them once the plan allows.
+- **Setting a plan:**
+  ```sh
+  curl -X PUT "$CLOUD/v1/operator/orgs/$ORG_ID/plan" \
+    -H "Authorization: Bearer $DEVSYNC_OPERATOR_TOKEN" -H 'Content-Type: application/json' \
+    -d '{"plan":"team","limits":{"projects":20,"members":25,"eventsPerMonth":null}}'
+  ```
+  `null` or a missing limit means none. `GET /v1/operator/orgs/$ORG_ID` shows the plan and current usage. Each change is in the organization's audit log as `org.plan_changed`.
+- **Billing notices** are POSTed as JSON to `DEVSYNC_BILLING_WEBHOOK_URL`: `{id, type, orgId, createdAt, data, plan, usage: {projects, members, eventsThisMonth}}`.
+  - **Types:** `org.created`, `project.created`, `project.deleted`, `member.added`, `member.removed`, `plan.changed` and `limit.reached` (at most hourly per limit).
+  - **Usage** is read when the notice is sent. Use it for seat counts rather than adding up events.
+  - **Verifying.** Check the `DevSync-Signature: t=<unix>,v1=<hex>` header: an HMAC-SHA256 with your secret over `<t>.<raw body>`. Refuse old timestamps. `verifySignature()` in `@devsync/cloud` does both.
+  - **Duplicates.** `DevSync-Event-Id` is the same on retries, so de-duplicate on it.
+  - **Retries.** Anything but a 2xx answer is retried with backoff (30 s, doubling, at most 6 hours), up to 15 attempts. Undelivered notices stay in `billing_outbox`, with `last_error`.
+
 ## Keys and secrets
 
 - **JWT signing key.** Whoever has it can mint access tokens for any user. Keep it in your secret manager and pass it through the environment.
   - Changing it invalidates the access tokens in use (they last 10 minutes). Daemons then get a new one with their refresh token, so nobody has to sign in again.
   - The key id is derived from the public key, so old tokens are refused cleanly.
 - **Project keys** are never on the server. The database holds only keys wrapped for each device. Losing the database loses no plaintext, and a stolen database reveals none.
+- **Operator token and billing secret.** The token can change any organization's plan. The secret lets anyone forge billing notices to your endpoint. Keep both with the JWT key.
 - **Device credentials** live on developers' machines: in the OS keychain (macOS Keychain, or the Secret Service on Linux) or a 0600 file.
 
 ## Day-to-day

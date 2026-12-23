@@ -1,6 +1,7 @@
 import cookie from '@fastify/cookie';
 import { isUuid, isDevSyncError, DevSyncError, type ErrorCode } from '@devsync/core';
 import Fastify, { type FastifyBaseLogger, type FastifyInstance, type FastifyRequest } from 'fastify';
+import { LimitReachedError, noteLimitReached } from '../modules/plans.js';
 import { authenticate } from './authenticate.js';
 import type { AuthContext, Deps, RouteDef } from './types.js';
 
@@ -11,6 +12,7 @@ const STATUS: Record<ErrorCode, number> = {
   not_found: 404,
   conflict: 409,
   rate_limited: 429,
+  limit_reached: 402,
   unavailable: 503,
   internal: 500,
 };
@@ -47,7 +49,9 @@ export async function buildApp(deps: Deps, routes: readonly RouteDef[], onRoute?
     return payload;
   });
 
-  app.setErrorHandler((err, req, reply) => {
+  app.setErrorHandler(async (err, req, reply) => {
+    // The request's transaction is over by now: the billing notice can't be rolled back with it.
+    if (err instanceof LimitReachedError) await noteLimitReached(deps, err.orgId, err.limit);
     if (isDevSyncError(err)) {
       if (err.code === 'not_found') return reply.code(404).send(NOT_FOUND_BODY);
       return reply.code(STATUS[err.code]).send(errorBody(err.code, err.message));
@@ -101,6 +105,7 @@ export async function buildApp(deps: Deps, routes: readonly RouteDef[], onRoute?
             },
           },
           query: (req.query ?? {}) as Record<string, string | undefined>,
+          headers: Object.fromEntries(Object.entries(req.headers).map(([k, v]) => [k, Array.isArray(v) ? v[0] : v])),
           ip: req.ip,
           userAgent: String(req.headers['user-agent'] ?? '').slice(0, 300),
           reply,

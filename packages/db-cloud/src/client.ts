@@ -9,8 +9,15 @@ export interface Queryable {
 
 export interface SqlDatabase extends Queryable {
   transaction<T>(fn: (tx: Queryable) => Promise<T>): Promise<T>;
+  /**
+   * Receive PostgreSQL notifications on `channel` (NOTIFY, delivered at commit to every connection listening, so to
+   * every cloud instance on this database). Returns the function that stops listening.
+   */
+  listen(channel: string, onPayload: (payload: string) => void): Promise<() => Promise<void>>;
   close(): Promise<void>;
 }
+
+const CHANNEL = /^[a-z_][a-z0-9_]{0,62}$/;
 
 /** In-process Postgres (WASM). `dataDir` undefined = in memory. Connects as superuser; RLS applies via SET LOCAL ROLE. */
 export async function openPglite(dataDir?: string): Promise<SqlDatabase> {
@@ -25,6 +32,13 @@ export async function openPglite(dataDir?: string): Promise<SqlDatabase> {
   return {
     ...wrap(db),
     transaction: (fn) => db.transaction((tx) => fn(wrap(tx as unknown as Pick<PGlite, 'query' | 'exec'>))),
+    listen: async (channel, onPayload) => {
+      if (!CHANNEL.test(channel)) throw new Error('bad channel name');
+      const stop = await db.listen(channel, onPayload);
+      return async () => {
+        await stop();
+      };
+    },
     close: () => db.close(),
   };
 }
@@ -53,6 +67,32 @@ export function openPostgres(connectionString: string, opts: { max?: number } = 
       } finally {
         client.release();
       }
+    },
+    listen: async (channel, onPayload) => {
+      if (!CHANNEL.test(channel)) throw new Error('bad channel name');
+      // A dedicated connection: LISTEN belongs to a session, and pooled connections are handed around.
+      // If it drops, it reconnects and listens again (notifications sent meanwhile are lost; callers re-check state).
+      let client: pg.Client | null = null;
+      let stopped = false;
+      const open = async (): Promise<void> => {
+        const c = new pg.Client({ connectionString });
+        c.on('notification', (n) => {
+          if (n.channel === channel) onPayload(n.payload ?? '');
+        });
+        c.on('error', () => {
+          if (stopped) return;
+          client = null;
+          setTimeout(() => void open().catch(() => undefined), 1000).unref();
+        });
+        await c.connect();
+        await c.query(`LISTEN ${channel}`);
+        client = c;
+      };
+      await open();
+      return async () => {
+        stopped = true;
+        await client?.end().catch(() => undefined);
+      };
     },
     close: () => pool.end(),
   };

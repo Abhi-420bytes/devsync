@@ -6,6 +6,7 @@ import { Grant, PULL_MAX_EVENTS, PUSH_MAX_BYTES, PUSH_MAX_EVENTS, Wire, verifyWi
 import { z } from 'zod';
 import { dbIdentity, route, type AuthContext, type Deps, type RouteDef } from '../http/types.js';
 import { audit, requireProject, type ProjectAccess } from './common.js';
+import { limitMessage, noteLimitReached, planOf, useEvent } from './plans.js';
 
 /**
  * Sync (ARCHITECTURE §13): devices push signed, encrypted events and pull them in the project's order.
@@ -54,7 +55,7 @@ async function insertGrants(tx: Queryable, access: ProjectAccess, projectId: str
   return added;
 }
 
-type PushError = { eventId: string; code: 'gap' | 'stale_epoch' | 'no_key' | 'forbidden' | 'invalid' | 'conflict'; message: string; lastSeq?: number; lastHash?: string | null };
+type PushError = { eventId: string; code: 'gap' | 'stale_epoch' | 'no_key' | 'forbidden' | 'invalid' | 'conflict' | 'limit_reached'; message: string; lastSeq?: number; lastHash?: string | null };
 
 export function syncRoutes(deps: Deps): RouteDef[] {
   return [
@@ -157,6 +158,7 @@ export function syncRoutes(deps: Deps): RouteDef[] {
             'SELECT device_seq, wire_hash FROM sync_events WHERE project_id = $1 AND device_id = $2 ORDER BY device_seq DESC LIMIT 1', [projectId, me],
           ))[0];
           let last = lastRow ? { seq: Number(lastRow.device_seq), hash: lastRow.wire_hash } : null;
+          const { limits } = await planOf(tx, deps, access.orgId);
           const acks: Array<{ eventId: string; serverSeq: number }> = [];
           let error: PushError | null = null;
 
@@ -199,6 +201,11 @@ export function syncRoutes(deps: Deps): RouteDef[] {
               error = fail('gap', 'The event does not continue this device\'s chain');
               break;
             }
+            // Counted last, so only events that will be stored use the month's allowance.
+            if (!(await useEvent(tx, access.orgId, limits))) {
+              error = fail('limit_reached', limitMessage('eventsPerMonth'));
+              break;
+            }
             head += 1;
             await tx.query(
               `INSERT INTO sync_events (org_id, project_id, server_seq, event_id, device_id, author_user_id, device_seq, lamport, prev_hash, wire_hash,
@@ -210,9 +217,10 @@ export function syncRoutes(deps: Deps): RouteDef[] {
             last = { seq: h.device_seq, hash };
           }
           await tx.query('UPDATE sync_heads SET last_seq = $2 WHERE project_id = $1', [projectId, head]);
-          return { acks, error, head };
+          return { acks, error, head, orgId: access.orgId };
         });
         if (result.acks.length) deps.hub.published(projectId, result.head);
+        if (result.error?.code === 'limit_reached') await noteLimitReached(deps, result.orgId, 'eventsPerMonth');
         return { acks: result.acks, ...(result.error ? { error: result.error } : {}) };
       },
     }),

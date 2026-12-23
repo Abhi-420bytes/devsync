@@ -336,6 +336,12 @@ export class SyncEngine {
         case 'forbidden':
           await this.host.refreshMemberships();
           throw new DevSyncError('forbidden', err.message);
+        case 'limit_reached': {
+          // The organization's plan is full for now: keep everything not yet accepted, try again later.
+          const held = batch.map((b) => b.wire.header.event_id).filter((id) => !r.acks.some((x) => x.eventId === id));
+          store.retryLater(held, err.message);
+          throw new DevSyncError('limit_reached', err.message);
+        }
         default:
           store.unshared(err.eventId, `refused by the cloud: ${err.message}`);
           continue;

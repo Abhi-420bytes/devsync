@@ -8,6 +8,7 @@ import { generateSigningKeyPair } from '@devsync/crypto';
 import { openPglite, openPostgres } from '@devsync/db-cloud';
 import { DEFAULT_PASSWORD_PARAMS, DEFAULT_RATE_LIMITS, DEFAULT_TTL, type CloudConfig } from './config.js';
 import { ConsoleMailer, FileMailer, type Mailer } from './mailer.js';
+import { LimitsInput } from './modules/plans.js';
 import { createCloud } from './server.js';
 
 /** Run DevSync Cloud. Development defaults: PGlite under ~/.devsync-cloud, console mail, http://localhost:8787. */
@@ -45,7 +46,15 @@ const config: CloudConfig = {
   password: DEFAULT_PASSWORD_PARAMS,
   ttl: DEFAULT_TTL,
   rateLimits: DEFAULT_RATE_LIMITS,
+  multiInstance: env['DEVSYNC_CLOUD_MULTI_INSTANCE'] === '1',
+  ...(env['DEVSYNC_CLOUD_DEFAULT_LIMITS'] ? { defaultLimits: LimitsInput.parse(JSON.parse(env['DEVSYNC_CLOUD_DEFAULT_LIMITS'])) } : {}),
+  ...(env['DEVSYNC_BILLING_WEBHOOK_URL'] ? { billing: { webhookUrl: env['DEVSYNC_BILLING_WEBHOOK_URL'], secret: env['DEVSYNC_BILLING_WEBHOOK_SECRET'] ?? '' } } : {}),
+  ...(env['DEVSYNC_OPERATOR_TOKEN'] ? { operatorToken: env['DEVSYNC_OPERATOR_TOKEN'] } : {}),
 };
+if (config.billing && config.billing.secret.length < 32) throw new Error('DEVSYNC_BILLING_WEBHOOK_SECRET must be at least 32 characters');
+if (config.billing && !/^https:\/\//.test(config.billing.webhookUrl) && config.secureCookies) throw new Error('DEVSYNC_BILLING_WEBHOOK_URL must be https');
+if (config.operatorToken && config.operatorToken.length < 32) throw new Error('DEVSYNC_OPERATOR_TOKEN must be at least 32 characters');
+if (config.multiInstance && !env['DATABASE_URL']) throw new Error('DEVSYNC_CLOUD_MULTI_INSTANCE=1 needs DATABASE_URL (PostgreSQL shared by the instances)');
 
 const mailSetting = env['DEVSYNC_CLOUD_MAIL'] ?? 'console';
 const mailer: Mailer = mailSetting.startsWith('file:') ? new FileMailer(mailSetting.slice(5)) : new ConsoleMailer();

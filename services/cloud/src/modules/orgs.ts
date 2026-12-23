@@ -5,6 +5,7 @@ import type { Queryable } from '@devsync/db-cloud';
 import { z } from 'zod';
 import { dbIdentity, route, type Deps, type RouteDef } from '../http/types.js';
 import { audit, isUniqueViolation, iso, one, requireOrg, requireVerified } from './common.js';
+import { billingEvent, checkProjects } from './plans.js';
 
 const Slug = z.string().regex(/^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$/, 'lowercase letters, digits and dashes, 3–40 characters');
 const OrgRoleSchema = z.enum(['OWNER', 'ADMIN', 'MEMBER']);
@@ -29,6 +30,7 @@ export function orgRoutes(deps: Deps): RouteDef[] {
             await tx.query('INSERT INTO organizations (id, name, slug, owner_user_id) VALUES ($1, $2, $3, $4)', [orgId, body.name, body.slug, auth.userId]);
             await tx.query("INSERT INTO organization_members (org_id, user_id, role) VALUES ($1, $2, 'OWNER')", [orgId, auth.userId]);
             await audit(tx, deps, { orgId, auth, action: 'org.created', targetType: 'org', targetId: orgId, ip });
+            await billingEvent(tx, deps, orgId, 'org.created');
           });
         } catch (err) {
           if (isUniqueViolation(err)) throw new DevSyncError('conflict', 'That organization slug is taken');
@@ -99,6 +101,8 @@ export function orgRoutes(deps: Deps): RouteDef[] {
           if (!target) throw new DevSyncError('not_found', 'Not found');
           if (!self && target.role === 'OWNER' && myRole !== 'OWNER') throw new DevSyncError('forbidden', 'Only an owner can remove an owner');
           if (target.role === 'OWNER') await assertAnotherOrgOwner(tx, orgId, params.get('userId'));
+          // Queued first: someone leaving can only write it while still a member.
+          await billingEvent(tx, deps, orgId, 'member.removed', { userId: params.get('userId') });
           // Composite FKs cascade: removing an org member removes all their project memberships in this org.
           await tx.query('DELETE FROM organization_members WHERE org_id = $1 AND user_id = $2', [orgId, params.get('userId')]);
           await audit(tx, deps, { orgId, auth, action: self ? 'org.member.left' : 'org.member.removed', targetType: 'user', targetId: params.get('userId'), ip });
@@ -128,6 +132,7 @@ export function orgRoutes(deps: Deps): RouteDef[] {
         deps.tdb.run(dbIdentity(auth), async (tx) => {
           const orgId = params.get('orgId');
           await requireOrg(tx, auth, orgId, 'org.projects.create');
+          await checkProjects(tx, deps, orgId);
           const projectId = uuidv7();
           await tx.query('INSERT INTO projects (id, org_id, name, description, repo_fingerprint, default_branch, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7)', [
             projectId, orgId, body.name, body.description ?? null, body.repoFingerprint ?? null, body.defaultBranch ?? null, auth.userId,
@@ -135,6 +140,7 @@ export function orgRoutes(deps: Deps): RouteDef[] {
           await tx.query("INSERT INTO project_members (org_id, project_id, user_id, role, added_by) VALUES ($1, $2, $3, 'OWNER', $3)", [orgId, projectId, auth.userId]);
           await tx.query('INSERT INTO project_settings (org_id, project_id, settings) VALUES ($1, $2, $3)', [orgId, projectId, JSON.stringify(ProjectSettings.parse({}))]);
           await audit(tx, deps, { orgId, projectId, auth, action: 'project.created', targetType: 'project', targetId: projectId, ip });
+          await billingEvent(tx, deps, orgId, 'project.created', { projectId });
           return { id: projectId, orgId, name: body.name, role: 'OWNER' };
         }),
     }),

@@ -1,4 +1,4 @@
-import type { PasswordHasher, RateLimiter } from '@devsync/auth';
+import type { PasswordHasher } from '@devsync/auth';
 import type { Logger } from '@devsync/core';
 import type { DbIdentity, SqlDatabase, TenantDb } from '@devsync/db-cloud';
 import type { FastifyReply } from 'fastify';
@@ -6,6 +6,7 @@ import type { z } from 'zod';
 import type { CloudConfig } from '../config.js';
 import type { Mailer } from '../mailer.js';
 import type { SyncHub } from '../modules/hub.js';
+import type { Limiter } from '../modules/rate-limits.js';
 
 /** Verified caller identity. Built only by the authentication hook, never from request input. */
 export interface AuthContext {
@@ -29,7 +30,7 @@ export interface Deps {
   owner: SqlDatabase;
   mailer: Mailer;
   hasher: PasswordHasher;
-  limiters: Record<keyof CloudConfig['rateLimits'], RateLimiter>;
+  limiters: Record<keyof CloudConfig['rateLimits'], Limiter>;
   log: Logger;
   /** In-process notifications for the real-time sync stream (one cloud instance; §13.3). */
   hub: SyncHub;
@@ -54,6 +55,7 @@ export interface HandlerInput<B, A extends AuthContext | null> {
   body: B;
   params: Params;
   query: Record<string, string | undefined>;
+  headers: Record<string, string | undefined>;
   ip: string;
   userAgent: string;
   reply: FastifyReply;

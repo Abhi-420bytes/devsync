@@ -981,7 +981,7 @@ The local schema relies on CHECK constraints, FTS5 virtual tables, append-only a
   - `revoked`: the device was revoked. The daemon refreshes, fails, signs out and locks its projects.
   - `removed {projectId}`
 
-  Device and membership state are re-checked every 2 s. The hub is in-process (one cloud instance), and Phase 10 moves it to Postgres LISTEN/NOTIFY. The daemon also syncs on a timer (2 s by default) with backoff on failure.
+  Device and membership state are re-checked every 2 s. The hub is in-process with one cloud instance; with several (Phase 10, §21.13) it goes through PostgreSQL LISTEN/NOTIFY. The daemon also syncs on a timer (2 s by default) with backoff on failure.
 - **Daemon** (`services/daemon/src/sync/engine.ts`).
   - Each round, per project, one at a time: device registry → keys → push → pull → projections catch up.
   - The device registry also fills `trusted_device_keys`, so a teammate's signed approval is accepted (§21.7).
@@ -1051,7 +1051,7 @@ The local schema relies on CHECK constraints, FTS5 virtual tables, append-only a
   - On Linux it uses the Secret Service (`secret-tool`, which reads the secret from stdin).
   - One item per DevSync home. Values are base64 and cached in memory after the first read.
   - Credentials in an existing 0600 file move into the keychain, and the file is deleted only after they read back correctly.
-  - Tested with a stand-in for the tools. Not yet checked against the real macOS keychain or Secret Service.
+  - Tested with a stand-in for the tools, and checked once against the real macOS login keychain (an item written over stdin, read back and deleted). The Secret Service path hasn't been run for real.
 - **Development identity off by default.** `devsync daemon` refuses `identity.setDev` unless `DEVSYNC_DEV_IDENTITY=1`. Embedded daemons (tests) still allow it.
 - **Windows.** The daemon's only local boundary is file permissions on its socket. Named pipes would need an explicit security descriptor, which isn't built or tested, so `startDaemon` refuses to run on Windows and points to WSL.
 - **Fuzzing** (fast-check):
@@ -1072,4 +1072,43 @@ The local schema relies on CHECK constraints, FTS5 virtual tables, append-only a
   - The VS Code extension still has only its stand-in tests and the [manual checklist](VSCODE_CHECKLIST.md). Running it in a real VS Code needs a window opened on this machine.
   - The recovery key (§13.4).
   - An SMTP mail sender.
-  - The real-keychain check.
+  - The Secret Service (Linux) check.
+
+### 21.13 SaaS readiness (Phase 10, in progress)
+Phase 10 is split into parts. Done so far: several cloud instances, and plan limits with billing notices. Still to come: teams, OAuth sign-in, an SMTP sender, and the recovery key.
+
+- **Several instances** (`DEVSYNC_CLOUD_MULTI_INSTANCE=1`, which needs `DATABASE_URL`):
+  - **Real-time notices.** Each instance LISTENs on the `devsync_sync` channel on its own connection, reconnecting after an error. A push sends `pg_notify('devsync_sync', '<projectId>:<seq>')`. Every instance then wakes its own streams for that project. Device and membership changes were already found by the streams' 2-second re-check, so they need no channel.
+  - **Rate limits.** These move to `rate_limit_buckets`. One `INSERT … ON CONFLICT DO UPDATE` refills a bucket and takes a token atomically, so instances share one budget. The key is a SHA-256 of the limit name and key: no email or IP is stored. The hourly sweep removes buckets idle for a day.
+  - **`/readyz`** answers 503 when this instance can't reach the database. `/healthz` stays a liveness check.
+  - With one instance (the default) both stay in process, as before.
+- **Plan limits** (migration `0004_plans_billing`, `services/cloud/src/modules/plans.ts`):
+  - The limits are projects, members and synced events per month. Missing or null means no limit.
+  - An organization's limits are its `org_plans` row over `DEVSYNC_CLOUD_DEFAULT_LIMITS`. The default is no limits at all. The cloud knows no plan names or prices: an operator sets them.
+  - Over a limit, the request is refused with `402 limit_reached`, and its transaction rolls back.
+  - **Members:**
+    - A pending invitation holds a seat, so inviting someone new needs `members + pending < limit`. Re-inviting someone already in the organization or already invited takes no seat.
+    - The count is checked again when an invitation is accepted, after the member is added. If the plan shrank in between, the acceptance is refused and nothing changes.
+  - **Events.** In a push, `app_use_events` counts each event against the month as the last check before it is stored. The push answer keeps the accepted part and returns `limit_reached` for the rest (the partial-accept shape of §21.11). The daemon keeps those events in its outbox and retries with backoff. Nothing is dropped, and they go through once the plan allows. An idempotent retry of an accepted event is not counted again.
+  - **Concurrency.** Limit checks for one organization are serialized by a transaction-scoped advisory lock, so two requests can't both take the last seat. Usage counting takes the organization's `org_usage` row lock, so pushes to one organization's projects are serialized for the rest of their transaction.
+  - **Visibility.** RLS shows `org_plans` to members and `org_usage` to owners and admins. The counts come from two SECURITY DEFINER functions:
+    - `app_org_counts`: callable by members and by someone holding an invitation into the organization.
+    - `app_use_events`: callable by members only.
+  - Members read their plan at `GET /v1/orgs/:orgId/plan`. Monthly usage is shown only to owners and admins.
+- **Operator API**:
+  - `PUT /v1/operator/orgs/:orgId/plan` (`{plan, limits}`) and `GET /v1/operator/orgs/:orgId`.
+  - Authenticated by `Authorization: Bearer $DEVSYNC_OPERATOR_TOKEN`, compared in constant time. A user's session or device token is not an operator credential. Without a configured token the routes answer 404.
+  - These routes act outside tenancy, on the cloud's own connection, and write an `org.plan_changed` audit entry.
+  - They are declared `auth: 'public'` so the conformance suite skips its user-credential cases. Their own tests check the token.
+- **Billing notices** (only when `DEVSYNC_BILLING_WEBHOOK_URL` is set):
+  - **Queued** in `billing_outbox` inside the transaction that made the change, so a notice exists only if the change committed. The kinds are `org.created`, `project.created`, `project.deleted`, `member.added`, `member.removed`, `plan.changed` and `limit.reached`.
+  - **Limit notices.** `limit.reached` is written after the refused request's rollback, on the cloud's connection, at most once an hour per organization and limit. Writing it inside the transaction would deadlock on a one-connection database and would be rolled back anyway.
+  - **Contents.** Ids and counts only, never names, emails or content. The receiver gets current `usage {projects, members, eventsThisMonth}` and the plan, read at delivery, so notices arriving out of order still give the right seat count.
+  - **Delivery.** A dispatcher on every instance claims due rows with `FOR UPDATE SKIP LOCKED` and moves their next attempt 5 minutes ahead (a lease). It then POSTs JSON with `DevSync-Signature: t=<unix>,v1=<HMAC-SHA256(secret, "<t>.<body>")>` and `DevSync-Event-Id`.
+  - **Retries.** A non-2xx answer or a network error is retried after 30 s, doubling up to 6 hours. A notice is marked failed after 15 attempts. Redirects are refused.
+  - **Verifying.** `verifySignature()` is exported for receivers. It refuses timestamps more than 5 minutes old.
+- **Tests:**
+  - `services/cloud/test/plans.test.ts` (12): no limits by default; operator token required; projects, members (seat holding, re-invite, rollback on accept) and events (partial accept, idempotent retry not counted); signed delivery without names; stale signatures; retry, backoff and giving up; four dispatchers delivering each notice once; one limit notice per hour; nothing queued without billing.
+  - `services/cloud/test/multi-instance.test.ts` (3): a push on one instance reaches a stream on another; a shared login rate limit; `/readyz`. The stream test needs real LISTEN and is skipped under `pg-socket` (one PGlite session).
+  - `services/daemon/test/sync.test.ts` (+1): a used-up allowance keeps events in the outbox, and they go through once the plan grows.
+- **Found and fixed (shutdown hang).** Repeated `pnpm test:pg` runs sometimes hung while closing the cloud. A real-time stream that was still checking access when shutdown began registered itself after the hub had already closed every stream. It then stayed open and held the server up. The hub now ends any stream that registers after shutdown has begun (`services/cloud/test/hub.test.ts`). After the fix, six repeated runs passed. The sync test's teardown also closes the chaos proxy's connections before waiting for it.

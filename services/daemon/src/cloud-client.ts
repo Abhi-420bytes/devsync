@@ -1,6 +1,6 @@
 import { DevSyncError, type ErrorCode } from '@devsync/core';
 
-const KNOWN: ReadonlySet<string> = new Set(['invalid_input', 'unauthenticated', 'forbidden', 'not_found', 'conflict', 'rate_limited', 'unavailable', 'internal']);
+const KNOWN: ReadonlySet<string> = new Set(['invalid_input', 'unauthenticated', 'forbidden', 'not_found', 'conflict', 'rate_limited', 'limit_reached', 'unavailable', 'internal']);
 
 /** Only HTTPS, except plain HTTP to this machine for development. Tokens never cross a network unencrypted. */
 export function validateCloudUrl(raw: string): string {

@@ -25,7 +25,7 @@ const CODE_MS = 120_000;
 const COOKIE = 'devsync_dashboard';
 const MAX_BODY = 256 * 1024;
 const STATUS: Readonly<Record<ErrorCode, number>> = {
-  invalid_input: 400, unauthenticated: 401, forbidden: 403, not_found: 404, conflict: 409, rate_limited: 429, unavailable: 503, internal: 500,
+  invalid_input: 400, unauthenticated: 401, forbidden: 403, not_found: 404, conflict: 409, rate_limited: 429, limit_reached: 402, unavailable: 503, internal: 500,
 };
 
 class BodyTooLarge extends Error {}

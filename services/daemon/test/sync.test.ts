@@ -239,11 +239,13 @@ afterAll(async () => {
     d.client.close();
     await d.daemon.close();
   }
-  await new Promise((r) => proxy.server.close(r));
+  // Drop the proxy's open (keep-alive, stream) connections first: close() alone waits for them to end.
+  const closed = new Promise((r) => proxy.server.close(r));
   proxy.server.closeAllConnections();
+  await closed;
   await t.close();
   rmSync(base, { recursive: true, force: true });
-});
+}, 30_000);
 
 describe('keys and end-to-end encryption (§13.1, §13.2)', () => {
   it('creates the first project key, grants it to the teammate\'s device, and the cloud stores no plaintext', async () => {
@@ -343,6 +345,29 @@ describe('offline work and reconnection (Test 7)', () => {
     // Alice resolves it; the resolution reaches Bob.
     await alice.client.call('conflict.resolve', { projectId, ref: a?.ref, status: 'resolved', note: 'merged by hand' });
     await until(async () => (await conflicts(bob)).length === 0, 'the resolution reaches Bob');
+  });
+});
+
+describe('plan limits (Phase 10)', () => {
+  it('a used-up monthly allowance keeps events in the outbox (nothing dropped); they go once the plan grows', async () => {
+    const db = t.cloud.deps.owner;
+    const orgId = (await db.query<{ org_id: string }>('SELECT org_id FROM projects WHERE id = $1', [projectId]))[0]!.org_id;
+    await until(async () => (await status(bob)).pending === 0, 'Bob\'s outbox is empty to start');
+    const used = Number((await db.query<{ events: string }>("SELECT events FROM org_usage WHERE org_id = $1 AND month = date_trunc('month', now())::date", [orgId]))[0]?.events ?? 0);
+    expect(used).toBeGreaterThan(0);
+    await db.query("INSERT INTO org_plans (org_id, plan, limits) VALUES ($1, 'tiny', $2)", [orgId, JSON.stringify({ eventsPerMonth: used })]);
+
+    await mark(bob, 'B2', 'over-allowance');
+    await bob.client.call('sync.now', { projectId }).catch(() => undefined);
+    const st = await status(bob);
+    expect(st.pending).toBeGreaterThan(0);
+    expect(st.lastError).toMatch(/allowance/);
+    expect(st.rejected).toBe(0);
+    expect(await hasMark(alice, 'over-allowance')).toBe(false);
+
+    await db.query('DELETE FROM org_plans WHERE org_id = $1', [orgId]);
+    await until(async () => (await status(bob)).pending === 0 && (await hasMark(alice, 'over-allowance')), 'the held event goes through');
+    expect((await status(bob)).rejected).toBe(0);
   });
 });
 

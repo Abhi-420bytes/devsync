@@ -1,4 +1,4 @@
-import { PasswordHasher, RateLimiter } from '@devsync/auth';
+import { PasswordHasher } from '@devsync/auth';
 import { createLogger, type Logger } from '@devsync/core';
 import { TenantDb, migrateCloud, type SqlDatabase } from '@devsync/db-cloud';
 import type { FastifyInstance } from 'fastify';
@@ -13,6 +13,8 @@ import { orgRoutes } from './modules/orgs.js';
 import { projectRoutes } from './modules/projects.js';
 import { registerSite } from './pages/site.js';
 import { SyncHub } from './modules/hub.js';
+import { makeLimiters } from './modules/rate-limits.js';
+import { BillingDispatcher, planRoutes } from './modules/plans.js';
 import { syncRoutes } from './modules/sync.js';
 
 export interface Cloud {
@@ -23,14 +25,18 @@ export interface Cloud {
   deps: Deps;
   /** Mark overdue pending invitations as expired. Runs hourly; exposed for tests. */
   sweep(): Promise<void>;
+  /** Sends due billing notices (also on a timer when billing is configured). */
+  billing: BillingDispatcher;
   close(): Promise<void>;
 }
 
-export async function createCloud(opts: { config: CloudConfig; db: SqlDatabase; mailer: Mailer; logger?: Logger; sweepEveryMs?: number; webRoot?: string }): Promise<Cloud> {
+export async function createCloud(opts: { config: CloudConfig; db: SqlDatabase; mailer: Mailer; logger?: Logger; sweepEveryMs?: number; webRoot?: string; billingEveryMs?: number; fetch?: typeof fetch }): Promise<Cloud> {
   await migrateCloud(opts.db);
-  const limiters = Object.fromEntries(
-    Object.entries(opts.config.rateLimits).map(([k, v]) => [k, new RateLimiter(v.capacity, v.perSecond)]),
-  ) as Deps['limiters'];
+  const log = opts.logger ?? createLogger({ name: 'devsync-cloud' });
+  const multi = opts.config.multiInstance === true;
+  const limiters = makeLimiters(opts.config.rateLimits, multi ? opts.db : null);
+  const hub = new SyncHub(multi ? { db: opts.db, log } : null);
+  await hub.start();
   const deps: Deps = {
     config: opts.config,
     tdb: new TenantDb(opts.db, { setRole: true }),
@@ -38,26 +44,40 @@ export async function createCloud(opts: { config: CloudConfig; db: SqlDatabase; 
     mailer: opts.mailer,
     hasher: new PasswordHasher(opts.config.password),
     limiters,
-    log: opts.logger ?? createLogger({ name: 'devsync-cloud' }),
-    hub: new SyncHub(),
+    log,
+    hub,
   };
-  const routes = [...authRoutes(deps), ...deviceRoutes(deps), ...orgRoutes(deps), ...projectRoutes(deps), ...invitationRoutes(deps), ...syncRoutes(deps)];
+  const routes = [...authRoutes(deps), ...deviceRoutes(deps), ...orgRoutes(deps), ...projectRoutes(deps), ...invitationRoutes(deps), ...syncRoutes(deps), ...planRoutes(deps)];
   const registered: Array<{ method: string; url: string }> = [];
   const app = await buildApp(deps, routes, (method, url) => registered.push({ method, url }));
+  // Readiness for a load balancer: this instance can reach the database (liveness stays /healthz).
+  app.get('/readyz', async (_req, reply) => {
+    try {
+      await opts.db.query('SELECT 1');
+      return { status: 'ready' };
+    } catch {
+      return reply.code(503).send({ status: 'unavailable' });
+    }
+  });
   registerSite(app, opts.webRoot);
   await app.ready();
 
   const sweep = async () => {
     await opts.db.query("UPDATE project_invitations SET status = 'expired' WHERE status = 'pending' AND expires_at <= now()");
+    // Buckets untouched for a day are full again: forgetting them changes nothing.
+    await opts.db.query("DELETE FROM rate_limit_buckets WHERE at < now() - interval '1 day'");
   };
   const timer = setInterval(() => void sweep().catch((err: unknown) => deps.log.error({ err }, 'invitation sweep failed')), opts.sweepEveryMs ?? 3600_000);
   timer.unref();
+  const billing = new BillingDispatcher(opts.db, deps, log, opts.fetch);
+  if (opts.config.billing && opts.billingEveryMs !== 0) billing.start(opts.billingEveryMs ?? 15_000);
 
   return {
-    app, routes, registered, deps, sweep,
+    app, routes, registered, deps, sweep, billing,
     close: async () => {
       clearInterval(timer);
-      deps.hub.closeAll();
+      await billing.stop();
+      await deps.hub.closeAll();
       await app.close();
     },
   };

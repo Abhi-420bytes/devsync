@@ -31,6 +31,7 @@ A summary for people deciding whether to use DevSync and for people running it. 
 | Organizations, projects, names, members, roles, invitations, settings | Access control |
 | For each synced event: project, device, author, agent and session ids, event **type** (for example `file.changed@3`), source, sequence numbers, timestamps, key epoch, size | Ordering, access checks (a viewer may not push `task.*`), and integrity |
 | Hashed IP addresses in the audit log | Abuse investigation, without keeping raw addresses |
+| Each organization's plan, limits and monthly count of synced events | Plan limits. Billing webhooks carry only these ids and counts, never names, emails or content |
 
 So the cloud can see *who* worked on *which project* *when*, and how much. It can't see *what*: file paths, prompts, messages, decisions and Update text are all inside the encrypted payload.
 
@@ -59,7 +60,7 @@ So the cloud can see *who* worked on *which project* *when*, and how much. It ca
 - **Per-event role checks happen in the cloud.** A receiving machine doesn't re-check that the author's role allowed each event type, because it doesn't know role history.
 - **Locks are advisory.** A locked file makes Claude Code ask before another agent edits it, but a person can approve, and shell commands aren't checked.
 - **Local dashboard cookie.** Browsers don't isolate cookies by port, so another web server on 127.0.0.1 could receive the dashboard cookie if your browser visits it. Exploiting that needs another program running as you.
-- **One cloud instance.** Rate limits and real-time notices are in memory.
+- **Operator token.** `DEVSYNC_OPERATOR_TOKEN` can change any organization's plan. It is the operator's secret, like the JWT key.
 - **No native Windows.** The daemon refuses to start until named-pipe permissions are built; use WSL.
 
 ## Reporting a problem

@@ -5,6 +5,8 @@ export type ErrorCode =
   | 'not_found'
   | 'conflict'
   | 'rate_limited'
+  /** The organization's plan doesn't allow more (projects, members, synced events). */
+  | 'limit_reached'
   | 'unavailable'
   | 'internal';
 

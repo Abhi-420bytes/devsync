@@ -6,6 +6,7 @@ import type { Queryable } from '@devsync/db-cloud';
 import { z } from 'zod';
 import { dbIdentity, route, type AuthContext, type Deps, type RouteDef } from '../http/types.js';
 import { audit, iso, limit, one, requireProject } from './common.js';
+import { billingEvent, checkInviteSeat, checkMembersAfterJoin } from './plans.js';
 
 /** The only message an invitee ever sees for a bad link, whatever the reason (§6, Tests 12–13). */
 const INVALID = 'This invitation is invalid or has expired';
@@ -33,7 +34,7 @@ export function invitationRoutes(deps: Deps): RouteDef[] {
       method: 'POST', url: '/v1/projects/:projectId/invitations', auth: 'user', resource: 'project', status: 201,
       body: z.strictObject({ email: z.email().max(320), role: ProjectRole }),
       handler: async ({ auth, params, body, reply, ip }) => {
-        limit(deps, reply, 'inviteCreate', auth.userId);
+        await limit(deps, reply, 'inviteCreate', auth.userId);
         const email = normalizeEmail(body.email);
         const projectId = params.get('projectId');
         const token = randomToken();
@@ -44,6 +45,7 @@ export function invitationRoutes(deps: Deps): RouteDef[] {
             'SELECT 1 FROM project_members m JOIN users u ON u.id = m.user_id WHERE m.project_id = $1 AND u.email_normalized = $2', [projectId, email],
           );
           if (member[0]) throw new DevSyncError('conflict', 'That person is already a member of this project');
+          await checkInviteSeat(tx, deps, orgId, email);
           // Re-inviting the same email replaces the previous pending invitation.
           await tx.query("UPDATE project_invitations SET status = 'revoked', revoked_at = now(), revoked_by = $3 WHERE project_id = $1 AND email_normalized = $2 AND status = 'pending'", [projectId, email, auth.userId]);
           const id = uuidv7();
@@ -102,7 +104,7 @@ export function invitationRoutes(deps: Deps): RouteDef[] {
       method: 'POST', url: '/v1/invitations/accept', auth: 'user', resource: 'invitation-token',
       body: z.strictObject({ token: z.string().min(20).max(200) }),
       handler: async ({ auth, body, reply, ip }) => {
-        limit(deps, reply, 'inviteAccept', auth.userId);
+        await limit(deps, reply, 'inviteAccept', auth.userId);
         if (!auth.emailVerified) {
           await recordFailure(auth, body.token);
           throw new DevSyncError('invalid_input', INVALID);
@@ -115,7 +117,12 @@ export function invitationRoutes(deps: Deps): RouteDef[] {
           // Single use: the pending → accepted transition happens once, under the row lock.
           await tx.query("UPDATE project_invitations SET status = 'accepted', accepted_by = $2, accepted_at = now() WHERE id = $1 AND status = 'pending'", [inv.id, auth.userId]);
           const orgRole = (await tx.query<{ role: string | null }>('SELECT app_org_role($1) AS role', [inv.org_id]))[0]?.role;
-          if (!orgRole) await tx.query("INSERT INTO organization_members (org_id, user_id, role) VALUES ($1, $2, 'MEMBER')", [inv.org_id, auth.userId]);
+          if (!orgRole) {
+            await tx.query("INSERT INTO organization_members (org_id, user_id, role) VALUES ($1, $2, 'MEMBER')", [inv.org_id, auth.userId]);
+            // A seat is taken only by someone new to the organization; over the limit, the whole acceptance rolls back.
+            await checkMembersAfterJoin(tx, deps, inv.org_id);
+            await billingEvent(tx, deps, inv.org_id, 'member.added', { userId: auth.userId });
+          }
           await tx.query('INSERT INTO project_members (org_id, project_id, user_id, role, added_by) VALUES ($1, $2, $3, $4, $5)', [inv.org_id, inv.project_id, auth.userId, inv.role, inv.invited_by]);
           const project = one(await tx.query<{ name: string }>('SELECT name FROM projects WHERE id = $1', [inv.project_id]));
           await audit(tx, deps, { orgId: inv.org_id, projectId: inv.project_id, auth, action: 'invitation.accepted', targetType: 'invitation', targetId: inv.id, ip });
@@ -133,7 +140,7 @@ export function invitationRoutes(deps: Deps): RouteDef[] {
       method: 'POST', url: '/v1/invitations/decline', auth: 'user', resource: 'invitation-token',
       body: z.strictObject({ token: z.string().min(20).max(200) }),
       handler: async ({ auth, body, reply, ip }) => {
-        limit(deps, reply, 'inviteAccept', auth.userId);
+        await limit(deps, reply, 'inviteAccept', auth.userId);
         const ok = auth.emailVerified && (await deps.tdb.run(dbIdentity(auth), async (tx) => {
           const inv = await lockOwnInvitation(tx, body.token);
           if (!inv) return false;

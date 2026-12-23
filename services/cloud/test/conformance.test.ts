@@ -61,6 +61,9 @@ const CASES: Record<string, Case> = {
   'POST /v1/sync/projects/:projectId/events': (fx) => ({ url: `/v1/sync/projects/${P(fx)}/events`, body: { events: [] } }),
   'GET /v1/sync/projects/:projectId/events': (fx) => ({ url: `/v1/sync/projects/${P(fx)}/events?after=0` }),
   'GET /v1/sync/stream': (fx) => ({ url: `/v1/sync/stream?projects=${P(fx)}` }),
+  'GET /v1/orgs/:orgId/plan': (fx) => ({ url: `/v1/orgs/${fx.orgA}/plan` }),
+  'PUT /v1/operator/orgs/:orgId/plan': (fx) => ({ url: `/v1/operator/orgs/${fx.orgA}/plan`, body: { plan: 'x', limits: {} } }),
+  'GET /v1/operator/orgs/:orgId': (fx) => ({ url: `/v1/operator/orgs/${fx.orgA}` }),
   'POST /v1/invitations/decline': (fx) => ({ url: '/v1/invitations/decline', body: { token: fx.extra.invitationTokenForViewer } }),
 };
 

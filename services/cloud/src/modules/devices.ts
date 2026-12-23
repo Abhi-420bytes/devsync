@@ -47,7 +47,7 @@ export function deviceRoutes(deps: Deps): RouteDef[] {
         kxPublicKey: RawKey('X25519'),
       }),
       handler: async ({ body, reply, ip }) => {
-        limit(deps, reply, 'deviceCode', ip);
+        await limit(deps, reply, 'deviceCode', ip);
         const deviceCode = randomToken();
         const code = userCode();
         await deps.tdb.run(ANONYMOUS, (tx) =>
@@ -67,7 +67,7 @@ export function deviceRoutes(deps: Deps): RouteDef[] {
       body: z.strictObject({ userCode: z.string().max(20) }),
       handler: async ({ auth, body, reply, ip }) => {
         requireVerified(auth);
-        limit(deps, reply, 'deviceApprove', auth.userId);
+        await limit(deps, reply, 'deviceApprove', auth.userId);
         const code = normalizeUserCode(body.userCode);
         if (!code) throw new DevSyncError('invalid_input', 'Invalid or expired code');
         return deps.tdb.run(dbIdentity(auth), async (tx) => {

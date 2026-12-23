@@ -6,6 +6,17 @@ export interface RateLimitConfig {
 }
 
 export interface CloudConfig {
+  /**
+   * Several instances share this database (Phase 10): real-time notices go through PostgreSQL NOTIFY and rate limits
+   * live in the database. Off: both stay in process (one instance).
+   */
+  multiInstance?: boolean;
+  /** Limits for organizations without a plan of their own (null or missing = no limit). Default: none. */
+  defaultLimits?: { projects?: number | null | undefined; members?: number | null | undefined; eventsPerMonth?: number | null | undefined };
+  /** Billing notices: signed webhooks to the operator's billing system. Off when absent (nothing is queued). */
+  billing?: { webhookUrl: string; secret: string };
+  /** Bearer token for the operator API (/v1/operator/...). Absent: that API answers 404. */
+  operatorToken?: string;
   /** Public origin of the cloud, e.g. https://cloud.devsync.dev. Used for links, JWT issuer and the CSRF Origin check. */
   publicUrl: string;
   /** Secure cookies with the __Host- prefix. Off only for plain-http local development. */

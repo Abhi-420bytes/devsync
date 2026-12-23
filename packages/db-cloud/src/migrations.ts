@@ -503,6 +503,102 @@ GRANT SELECT, INSERT, UPDATE ON sync_heads TO devsync_app;
 GRANT EXECUTE ON FUNCTION app_project_devices(uuid), project_role_of(uuid, uuid) TO devsync_app;
 `,
   },
+  {
+    // Phase 10: shared state for several cloud instances.
+    id: '0003_multi_instance',
+    up: `
+-- Token buckets shared by every instance (keys are hashed: no emails or addresses stored).
+CREATE TABLE rate_limit_buckets (
+  name    text NOT NULL,
+  key     text NOT NULL,
+  tokens  double precision NOT NULL,
+  allowed boolean NOT NULL,
+  at      timestamptz NOT NULL,
+  PRIMARY KEY (name, key)
+);
+CREATE INDEX rate_limit_buckets_at ON rate_limit_buckets(at);
+`,
+  },
+  {
+    // Phase 10: plans and limits per organization, usage, and the billing webhook outbox.
+    id: '0004_plans_billing',
+    up: `
+CREATE TABLE org_plans (
+  org_id      uuid PRIMARY KEY REFERENCES organizations(id) ON DELETE CASCADE,
+  plan        text NOT NULL CHECK (length(plan) BETWEEN 1 AND 50),
+  -- {"projects": n|null, "members": n|null, "eventsPerMonth": n|null}; null or missing = no limit
+  limits      jsonb NOT NULL,
+  updated_at  timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE org_usage (
+  org_id  uuid NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+  month   date NOT NULL,
+  events  bigint NOT NULL DEFAULT 0,
+  PRIMARY KEY (org_id, month)
+);
+-- Billing-relevant changes, delivered to the operator's webhook by any instance (claimed rows, retried).
+-- Ids and counts only: no names, emails or project content.
+CREATE TABLE billing_outbox (
+  id               uuid PRIMARY KEY,
+  org_id           uuid NOT NULL,
+  kind             text NOT NULL,
+  data             jsonb NOT NULL DEFAULT '{}',
+  created_at       timestamptz NOT NULL DEFAULT now(),
+  attempts         int NOT NULL DEFAULT 0,
+  next_attempt_at  timestamptz NOT NULL DEFAULT now(),
+  delivered_at     timestamptz,
+  failed_at        timestamptz,
+  last_error       text
+);
+CREATE INDEX billing_outbox_due ON billing_outbox(next_attempt_at) WHERE delivered_at IS NULL AND failed_at IS NULL;
+
+ALTER TABLE org_plans ENABLE ROW LEVEL SECURITY;
+ALTER TABLE org_usage ENABLE ROW LEVEL SECURITY;
+ALTER TABLE billing_outbox ENABLE ROW LEVEL SECURITY;
+CREATE POLICY op_select ON org_plans FOR SELECT TO devsync_app USING (app_org_role(org_id) IS NOT NULL);
+CREATE POLICY ou_select ON org_usage FOR SELECT TO devsync_app USING (app_org_role(org_id) IN ('OWNER', 'ADMIN'));
+-- Requests may add billing notices for organizations they act in; only the cloud's own connection reads them.
+CREATE POLICY bo_insert ON billing_outbox FOR INSERT TO devsync_app WITH CHECK (app_org_role(org_id) IS NOT NULL);
+GRANT SELECT ON org_plans, org_usage TO devsync_app;
+GRANT INSERT ON billing_outbox TO devsync_app;
+
+/**
+ * What an organization uses, for limit checks. Callable by its members, and by someone with an invitation into it
+ * (accepting one is when the member count matters).
+ */
+CREATE FUNCTION app_org_counts(p_org uuid) RETURNS TABLE (projects bigint, members bigint, pending bigint)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT
+    (SELECT count(*) FROM projects WHERE org_id = p_org AND deleted_at IS NULL),
+    (SELECT count(*) FROM organization_members WHERE org_id = p_org),
+    (SELECT count(DISTINCT i.email_normalized) FROM project_invitations i
+       WHERE i.org_id = p_org AND i.status = 'pending' AND i.expires_at > now()
+         AND NOT EXISTS (SELECT 1 FROM organization_members m JOIN users u ON u.id = m.user_id
+                         WHERE m.org_id = p_org AND u.email_normalized = i.email_normalized))
+  WHERE app_org_role(p_org) IS NOT NULL
+     OR EXISTS (SELECT 1 FROM project_invitations i WHERE i.org_id = p_org AND i.email_normalized = app_user_email() AND i.status = 'pending');
+$$;
+
+/** Count \`n\` synced events against this month's allowance; false (and nothing counted) when it would exceed \`p_max\`. */
+CREATE FUNCTION app_use_events(p_org uuid, p_n int, p_max bigint) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE
+  used bigint;
+BEGIN
+  IF app_org_role(p_org) IS NULL OR p_n < 1 THEN
+    RETURN false;
+  END IF;
+  INSERT INTO org_usage (org_id, month, events) VALUES (p_org, date_trunc('month', now())::date, 0) ON CONFLICT DO NOTHING;
+  UPDATE org_usage SET events = events + p_n
+   WHERE org_id = p_org AND month = date_trunc('month', now())::date AND (p_max IS NULL OR events + p_n <= p_max)
+   RETURNING events INTO used;
+  RETURN used IS NOT NULL;
+END;
+$$;
+REVOKE ALL ON FUNCTION app_org_counts(uuid), app_use_events(uuid, int, bigint) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app_org_counts(uuid), app_use_events(uuid, int, bigint) TO devsync_app;
+`,
+  },
 ];
 
 /** Apply pending migrations as the schema owner, each in its own transaction. Returns the ids applied. */

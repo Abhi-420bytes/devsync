@@ -11,8 +11,8 @@ export function ipHash(deps: Deps, ip: string): string {
 }
 
 /** Consume a rate-limit token or fail with 429 and Retry-After. */
-export function limit(deps: Deps, reply: FastifyReply, name: keyof Deps['limiters'], key: string): void {
-  const wait = deps.limiters[name].take(key);
+export async function limit(deps: Deps, reply: FastifyReply, name: keyof Deps['limiters'], key: string): Promise<void> {
+  const wait = await deps.limiters[name].take(key);
   if (wait > 0) {
     reply.header('Retry-After', String(wait));
     throw new DevSyncError('rate_limited', 'Too many attempts. Try again later.');
