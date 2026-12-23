@@ -58,12 +58,15 @@ function handleLine(service: DaemonService, socket: Socket, line: string, log: L
     send(socket, { jsonrpc: '2.0', id, error: METHOD_NOT_FOUND });
     return;
   }
-  try {
-    send(socket, { jsonrpc: '2.0', id, result: method(r.params) ?? null });
-  } catch (err) {
-    if (!(err instanceof DevSyncError)) log.error({ err, method: r.method }, 'unhandled error');
-    send(socket, { jsonrpc: '2.0', id, error: toRpcError(err) });
-  }
+  Promise.resolve()
+    .then(() => method(r.params))
+    .then(
+      (result) => send(socket, { jsonrpc: '2.0', id, result: result ?? null }),
+      (err: unknown) => {
+        if (!(err instanceof DevSyncError)) log.error({ err, method: r.method }, 'unhandled error');
+        send(socket, { jsonrpc: '2.0', id, error: toRpcError(err) });
+      },
+    );
 }
 
 /**

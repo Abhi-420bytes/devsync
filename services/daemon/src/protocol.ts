@@ -24,6 +24,7 @@ const CODE: Record<ErrorCode, number> = {
   forbidden: -32003,
   not_found: -32004,
   conflict: -32009,
+  rate_limited: -32029,
   unavailable: -32010,
   internal: -32603,
 };

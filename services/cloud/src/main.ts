@@ -1,0 +1,60 @@
+import { createHash, randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { createLogger } from '@devsync/core';
+import { generateSigningKeyPair } from '@devsync/crypto';
+import { openPglite, openPostgres } from '@devsync/db-cloud';
+import { DEFAULT_PASSWORD_PARAMS, DEFAULT_RATE_LIMITS, DEFAULT_TTL, type CloudConfig } from './config.js';
+import { ConsoleMailer, FileMailer, type Mailer } from './mailer.js';
+import { createCloud } from './server.js';
+
+/** Run DevSync Cloud. Development defaults: PGlite under ~/.devsync-cloud, console mail, http://localhost:8787. */
+const env = process.env;
+const log = createLogger({ name: 'devsync-cloud' });
+const dataDir = env['DEVSYNC_CLOUD_DATA'] ?? join(homedir(), '.devsync-cloud');
+mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+
+/** Secrets not given through env are generated once and kept in a 0600 file. */
+function persisted(name: string, make: () => Record<string, string>): Record<string, string> {
+  const file = join(dataDir, `${name}.json`);
+  if (existsSync(file)) return JSON.parse(readFileSync(file, 'utf8')) as Record<string, string>;
+  const v = make();
+  writeFileSync(file, JSON.stringify(v), { mode: 0o600 });
+  return v;
+}
+
+const storedJwt = persisted('jwt-key', () => {
+  const k = generateSigningKeyPair();
+  return { privateKey: k.privateKey.toString('base64'), publicKey: k.publicKey };
+});
+const jwtPrivate = env['DEVSYNC_CLOUD_JWT_PRIVATE_KEY'] ?? storedJwt['privateKey'] ?? '';
+const jwtPublic = env['DEVSYNC_CLOUD_JWT_PUBLIC_KEY'] ?? storedJwt['publicKey'] ?? '';
+if (!jwtPrivate || !jwtPublic) throw new Error('JWT signing key missing');
+const ipHashSalt = env['DEVSYNC_CLOUD_IP_SALT'] ?? persisted('secrets', () => ({ ipHashSalt: randomBytes(32).toString('base64url') }))['ipHashSalt'] ?? '';
+if (!ipHashSalt) throw new Error('IP hash salt missing');
+
+const port = Number(env['DEVSYNC_CLOUD_PORT'] ?? 8787);
+const publicUrl = (env['DEVSYNC_CLOUD_PUBLIC_URL'] ?? `http://localhost:${port}`).replace(/\/$/, '');
+const config: CloudConfig = {
+  publicUrl,
+  secureCookies: publicUrl.startsWith('https://'),
+  jwt: { privateKey: Buffer.from(jwtPrivate, 'base64'), publicKey: jwtPublic, kid: createHash('sha256').update(jwtPublic).digest('hex').slice(0, 16) },
+  ipHashSalt,
+  password: DEFAULT_PASSWORD_PARAMS,
+  ttl: DEFAULT_TTL,
+  rateLimits: DEFAULT_RATE_LIMITS,
+};
+
+const mailSetting = env['DEVSYNC_CLOUD_MAIL'] ?? 'console';
+const mailer: Mailer = mailSetting.startsWith('file:') ? new FileMailer(mailSetting.slice(5)) : new ConsoleMailer();
+const db = env['DATABASE_URL'] ? openPostgres(env['DATABASE_URL']) : await openPglite(join(dataDir, 'pgdata'));
+
+const cloud = await createCloud({ config, db, mailer, logger: log });
+await cloud.app.listen({ port, host: env['DEVSYNC_CLOUD_HOST'] ?? '127.0.0.1' });
+log.info({ publicUrl }, 'DevSync Cloud listening');
+if (!config.secureCookies) log.warn('Running over plain HTTP: development only');
+
+const stop = () => void cloud.close().then(() => db.close()).then(() => process.exit(0));
+process.once('SIGINT', stop);
+process.once('SIGTERM', stop);

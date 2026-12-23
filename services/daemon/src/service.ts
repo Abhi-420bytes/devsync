@@ -1,18 +1,22 @@
-import { mkdirSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { dirname, isAbsolute } from 'node:path';
 import { authorize, type Action, type UserPrincipal } from '@devsync/authorization';
 import { DevSyncError, notFound, sha256Hex, uuidv7, type Logger } from '@devsync/core';
+import { generateAgreementKeyPair, generateSigningKeyPair, sign } from '@devsync/crypto';
 import {
   ControlStore, EventStore, ProjectionRunner, fileChangesProjection, openProjectDb, queryFileChanges, type Db, type LocalIdentity,
 } from '@devsync/db-local';
 import {
-  AppendEventParams, DevIdentityParams, FileHistoryParams, ListEventsParams, ProjectRef, RegisterProjectParams, isEventType,
-  type ProjectSummary,
+  AppendEventParams, BindProjectParams, CreateOrgParams, DevIdentityParams, FileHistoryParams, ListEventsParams, LoginStartParams, ProjectRef,
+  RegisterProjectParams, isEventType, type ProjectRole, type ProjectSummary,
 } from '@devsync/shared-types';
 import type { z } from 'zod';
+import { CloudClient, cloudFetch, validateCloudUrl } from './cloud-client.js';
 import { projectDbPath, type DaemonPaths } from './paths.js';
+import { repoFingerprint } from './repo.js';
+import { FileSecretStore, type SecretStore } from './secrets.js';
 
-export const DAEMON_VERSION = '0.1.0';
+export const DAEMON_VERSION = '0.2.0';
 
 /** Which permission a client needs to append each event type. Types not listed are system-only. */
 const APPEND_ACTION: Record<string, Action> = {
@@ -21,13 +25,24 @@ const APPEND_ACTION: Record<string, Action> = {
   'session.ended': 'memory.write',
 };
 
-/** Dev identity memberships never expire; real ones come from the cloud in Phase 2. */
+/** Dev identity memberships never expire; they exist only until Phase 2 cloud login replaces them. */
 const DEV_MEMBERSHIP_EXPIRY = '9999-12-31T23:59:59.999Z';
+/** Offline grace: the last-known membership keeps working this long without reaching the cloud (§8.2). */
+const OFFLINE_GRACE_MS = 7 * 24 * 3600_000;
+export const MEMBERSHIP_REFRESH_MS = 60_000;
 
 interface OpenProject {
   db: Db;
   events: EventStore;
   projections: ProjectionRunner;
+}
+
+interface PendingLogin {
+  cloudUrl: string;
+  deviceCode: string;
+  expiresAt: number;
+  sign: { publicKey: string; privateKey: Buffer };
+  kx: { publicKey: string; privateKey: Buffer };
 }
 
 function parse<T extends z.ZodType>(schema: T, params: unknown): z.infer<T> {
@@ -36,36 +51,76 @@ function parse<T extends z.ZodType>(schema: T, params: unknown): z.infer<T> {
   return r.data;
 }
 
+function resolveRepo(raw: string): string {
+  if (!isAbsolute(raw)) throw new DevSyncError('invalid_input', 'repoRoot must be an absolute path');
+  try {
+    const p = realpathSync(raw);
+    if (!statSync(p).isDirectory()) throw new Error('not a directory');
+    return p;
+  } catch {
+    throw new DevSyncError('invalid_input', 'repoRoot must be an existing directory');
+  }
+}
+
 /**
  * All daemon behaviour, independent of the transport. Every project method resolves the caller's
  * identity, then authorizes against the membership cache. A project the caller can't read is "not found".
  */
 export class DaemonService {
   private readonly control: ControlStore;
+  private readonly secrets: SecretStore;
   private readonly open = new Map<string, OpenProject>();
   private readonly startedAt = Date.now();
+  private cloud: CloudClient | null = null;
+  private pending: PendingLogin | null = null;
+  private timer: NodeJS.Timeout | null = null;
 
   constructor(
     private readonly paths: DaemonPaths,
     private readonly log: Logger,
+    opts: { secrets?: SecretStore } = {},
   ) {
     this.control = ControlStore.open(paths.controlDb);
+    this.secrets = opts.secrets ?? new FileSecretStore(paths.credentials);
+    const identity = this.control.getIdentity();
+    const creds = this.secrets.load();
+    if (identity?.kind === 'cloud' && creds && creds.userId === identity.userId) {
+      this.cloud = this.makeClient(creds.cloudUrl, creds.refreshToken);
+      this.startRefresh();
+    } else if (identity?.kind === 'cloud') {
+      this.log.warn('cloud identity without credentials; signing out locally');
+      this.control.clearIdentity();
+    }
   }
 
   close(): void {
-    for (const p of this.open.values()) p.db.close();
-    this.open.clear();
+    if (this.timer) clearInterval(this.timer);
+    this.closeProjects();
     this.control.close();
   }
 
   readonly methods: Record<string, (params: unknown) => unknown> = {
     'system.health': () => ({ status: 'ok', version: DAEMON_VERSION, pid: process.pid, uptimeMs: Date.now() - this.startedAt }),
-    'identity.whoami': () => this.publicIdentity(this.control.getIdentity()),
+    'identity.whoami': () => {
+      const i = this.control.getIdentity();
+      return i ? { ...this.publicIdentity(i), cloudUrl: this.control.cloudUrl() } : null;
+    },
     'identity.setDev': (p) => {
       const { email, displayName } = parse(DevIdentityParams, p);
       return this.publicIdentity(this.control.setDevIdentity(email, displayName));
     },
+    'auth.loginStart': (p) => this.loginStart(parse(LoginStartParams, p)),
+    'auth.loginPoll': () => this.loginPoll(),
+    'auth.logout': () => this.logout(),
+    'membership.refresh': async () => {
+      await this.refreshMemberships();
+      return this.availableProjects();
+    },
+    'cloud.projects': () => this.availableProjects(),
+    'org.list': () => this.requireCloud().call('GET', '/v1/orgs'),
+    'org.create': (p) => this.requireCloud().call('POST', '/v1/orgs', parse(CreateOrgParams, p)),
     'project.register': (p) => this.registerProject(parse(RegisterProjectParams, p)),
+    'project.bind': (p) => this.bindProject(parse(BindProjectParams, p)),
     'project.list': () => this.listProjects(),
     'project.get': (p) => this.getProject(parse(ProjectRef, p).projectId),
     'events.append': (p) => this.appendEvent(parse(AppendEventParams, p)),
@@ -85,13 +140,139 @@ export class DaemonService {
     },
   };
 
-  private publicIdentity(i: LocalIdentity | null) {
-    return i ? { userId: i.userId, email: i.email, displayName: i.displayName, deviceId: i.deviceId, kind: i.kind } : null;
+  // ── Identity and cloud ────────────────────────────────────────────────────────────────
+
+  private publicIdentity(i: LocalIdentity) {
+    return { userId: i.userId, email: i.email, displayName: i.displayName, deviceId: i.deviceId, kind: i.kind };
   }
+
+  private makeClient(cloudUrl: string, refreshToken: string): CloudClient {
+    return new CloudClient(
+      cloudUrl,
+      refreshToken,
+      (rotated) => {
+        const c = this.secrets.load();
+        if (c) this.secrets.save({ ...c, refreshToken: rotated });
+      },
+      () => this.onRevoked(),
+    );
+  }
+
+  /** The cloud refused this device (revoked, or its refresh token was stolen and reused). Lock everything. */
+  private onRevoked(): void {
+    this.log.warn('DevSync Cloud revoked this device; signing out and locking all projects');
+    this.signOutLocally();
+  }
+
+  private signOutLocally(): void {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+    this.cloud = null;
+    this.closeProjects();
+    this.secrets.clear();
+    this.control.clearIdentity();
+  }
+
+  private startRefresh(): void {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = setInterval(() => {
+      this.refreshMemberships().catch((err: unknown) => {
+        if (!(err instanceof DevSyncError && err.code === 'unavailable')) this.log.warn({ err }, 'membership refresh failed');
+      });
+    }, MEMBERSHIP_REFRESH_MS);
+    this.timer.unref();
+  }
+
+  private requireCloud(): CloudClient {
+    const identity = this.control.getIdentity();
+    if (!identity) throw new DevSyncError('unauthenticated', 'Not signed in. Run `devsync login`.');
+    if (!this.cloud) throw new DevSyncError('invalid_input', 'This needs DevSync Cloud; the current identity is a local development identity');
+    return this.cloud;
+  }
+
+  private async loginStart(params: LoginStartParams) {
+    const existing = this.control.getIdentity();
+    if (existing) throw new DevSyncError('conflict', `Already signed in as ${existing.email}. Run \`devsync logout\` first.`);
+    const cloudUrl = validateCloudUrl(params.cloudUrl);
+    const signKeys = generateSigningKeyPair();
+    const kx = generateAgreementKeyPair();
+    const r = await cloudFetch<{ deviceCode: string; userCode: string; verificationUri: string; verificationUriComplete: string; expiresIn: number; interval: number }>(
+      cloudUrl, 'POST', '/v1/device/code',
+      { name: params.deviceName ?? 'DevSync device', platform: process.platform, signPublicKey: signKeys.publicKey, kxPublicKey: kx.publicKey },
+    );
+    this.pending = { cloudUrl, deviceCode: r.deviceCode, expiresAt: Date.now() + r.expiresIn * 1000, sign: signKeys, kx };
+    return { userCode: r.userCode, verificationUri: r.verificationUri, verificationUriComplete: r.verificationUriComplete, expiresIn: r.expiresIn, interval: r.interval };
+  }
+
+  private async loginPoll() {
+    const p = this.pending;
+    if (!p) throw new DevSyncError('invalid_input', 'No login in progress. Run `devsync login`.');
+    if (Date.now() > p.expiresAt) {
+      this.pending = null;
+      throw new DevSyncError('invalid_input', 'The login code expired. Run `devsync login` again.');
+    }
+    const signature = sign(p.sign.privateKey, Buffer.from(`devsync-device-token:${p.deviceCode}`)).toString('base64url');
+    let r: { accessToken: string; refreshToken: string; expiresIn: number; deviceId: string; user: { id: string; email: string; displayName: string } };
+    try {
+      r = await cloudFetch(p.cloudUrl, 'POST', '/v1/device/token', { deviceCode: p.deviceCode, signature });
+    } catch (err) {
+      const code = err instanceof DevSyncError ? err.details?.['cloudCode'] : undefined;
+      if (code === 'authorization_pending' || code === 'slow_down') return { status: 'pending' as const };
+      this.pending = null;
+      throw err;
+    }
+    this.pending = null;
+    this.secrets.save({
+      cloudUrl: p.cloudUrl, userId: r.user.id, deviceId: r.deviceId, refreshToken: r.refreshToken,
+      signPublicKey: p.sign.publicKey, signPrivateKey: p.sign.privateKey.toString('base64'),
+      kxPublicKey: p.kx.publicKey, kxPrivateKey: p.kx.privateKey.toString('base64'),
+    });
+    const identity = this.control.setCloudIdentity({ userId: r.user.id, email: r.user.email, displayName: r.user.displayName, deviceId: r.deviceId, cloudUrl: p.cloudUrl });
+    this.cloud = this.makeClient(p.cloudUrl, r.refreshToken);
+    this.cloud.setAccessToken(r.accessToken, r.expiresIn);
+    await this.refreshMemberships();
+    this.startRefresh();
+    this.log.info({ deviceId: r.deviceId }, 'signed in to DevSync Cloud');
+    return { status: 'complete' as const, identity: this.publicIdentity(identity) };
+  }
+
+  private async logout() {
+    const identity = this.control.getIdentity();
+    if (!identity) return { signedOut: false };
+    if (this.cloud) {
+      // Best effort: tell the cloud to revoke this device so its tokens are useless everywhere.
+      await this.cloud.call('POST', `/v1/me/devices/${identity.deviceId}/revoke`, { reason: 'signed out' }).catch(() => undefined);
+    }
+    this.signOutLocally();
+    return { signedOut: true };
+  }
+
+  /** Pull the cloud's current memberships. Removed projects are locked locally at once. */
+  async refreshMemberships(): Promise<void> {
+    const identity = this.control.getIdentity();
+    if (!this.cloud || identity?.kind !== 'cloud') return;
+    const list = await this.cloud.call<Array<{ id: string; orgId: string; name: string; role: ProjectRole }>>('GET', '/v1/projects');
+    this.control.replaceMemberships(identity.userId, list.map((p) => ({ projectId: p.id, orgId: p.orgId, role: p.role, projectName: p.name })), new Date(Date.now() + OFFLINE_GRACE_MS).toISOString());
+    const allowed = new Set(list.map((p) => p.id));
+    for (const [id, proj] of this.open) {
+      if (!allowed.has(id)) {
+        proj.db.close();
+        this.open.delete(id);
+      }
+    }
+  }
+
+  private availableProjects() {
+    const identity = this.control.getIdentity();
+    if (!identity) throw new DevSyncError('unauthenticated', 'Not signed in');
+    return this.control.cachedProjects(identity.userId).map((p) => ({ ...p, boundTo: this.control.getBinding(p.projectId)?.repoRoot ?? null }));
+  }
+
+  // ── Projects ──────────────────────────────────────────────────────────────────────────
 
   private principal(): { identity: LocalIdentity; principal: UserPrincipal } {
     const identity = this.control.getIdentity();
-    if (!identity) throw new DevSyncError('unauthenticated', 'No identity on this machine. Run `devsync dev-identity` first.');
+    if (!identity) throw new DevSyncError('unauthenticated', 'Not signed in. Run `devsync login` (or `devsync dev-identity` for local development).');
     return {
       identity,
       principal: { kind: 'user', userId: identity.userId, deviceId: identity.deviceId, projectRoles: this.control.rolesFor(identity.userId) },
@@ -119,46 +300,82 @@ export class DaemonService {
     return p;
   }
 
+  private closeProjects(): void {
+    for (const p of this.open.values()) p.db.close();
+    this.open.clear();
+  }
+
   private summary(projectId: string, role: string | undefined): ProjectSummary {
     const b = this.control.getBinding(projectId);
     if (!b || !role) throw notFound('Project');
     return { projectId: b.projectId, orgId: b.orgId, name: b.name, repoRoot: b.repoRoot, role, boundAt: b.boundAt };
   }
 
-  private registerProject(params: RegisterProjectParams): ProjectSummary {
-    const { identity } = this.principal();
-    if (!isAbsolute(params.repoRoot)) throw new DevSyncError('invalid_input', 'repoRoot must be an absolute path');
-    let repoRoot: string;
-    try {
-      repoRoot = realpathSync(params.repoRoot);
-      if (!statSync(repoRoot).isDirectory()) throw new Error('not a directory');
-    } catch {
-      throw new DevSyncError('invalid_input', 'repoRoot must be an existing directory');
-    }
-    if (this.control.findBindingByRepo(repoRoot)) throw new DevSyncError('conflict', 'This repository is already registered as a project');
-
-    const projectId = uuidv7();
-    const file = projectDbPath(this.paths, projectId);
+  /** Create (or reopen) the local database for a project and bind it to a folder. */
+  private bindLocal(identity: LocalIdentity, b: { projectId: string; orgId: string; name: string; repoRoot: string; fingerprint: string }): OpenProject {
+    if (this.control.findBindingByRepo(b.repoRoot)) throw new DevSyncError('conflict', 'This folder is already bound to a project');
+    if (this.control.getBinding(b.projectId)) throw new DevSyncError('conflict', 'This project is already bound to another folder on this machine');
+    const file = projectDbPath(this.paths, b.projectId);
+    const created = !existsSync(file);
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-    const db = openProjectDb(file, projectId, { create: true });
+    const db = openProjectDb(file, b.projectId, { create: created });
     try {
-      this.control.db.transaction(() => {
-        // Phase 1 dev fixture: the personal org id is the user id. Phase 2 creates real orgs in the cloud.
-        this.control.addBinding({
-          projectId, orgId: identity.userId, name: params.name, repoRoot, repoFingerprint: sha256Hex(repoRoot), boundAt: new Date().toISOString(),
-        });
-        this.control.upsertMembership({ projectId, userId: identity.userId, orgId: identity.userId, role: 'OWNER', expiresAt: DEV_MEMBERSHIP_EXPIRY });
-      })();
+      this.control.addBinding({ projectId: b.projectId, orgId: b.orgId, name: b.name, repoRoot: b.repoRoot, repoFingerprint: b.fingerprint, boundAt: new Date().toISOString() });
     } catch (err) {
       db.close();
-      rmSync(dirname(file), { recursive: true, force: true });
+      if (created) rmSync(dirname(file), { recursive: true, force: true });
       throw err;
     }
-    const events = new EventStore(db, identity.deviceId);
-    this.open.set(projectId, { db, events, projections: new ProjectionRunner(db, [fileChangesProjection]) });
-    events.append({ type: 'project.registered@1', payload: { name: params.name }, source: 'system', actorType: 'human', authorUserId: identity.userId });
-    this.log.info({ projectId }, 'project registered');
-    return this.summary(projectId, 'OWNER');
+    const proj = { db, events: new EventStore(db, identity.deviceId), projections: new ProjectionRunner(db, [fileChangesProjection]) };
+    this.open.set(b.projectId, proj);
+    return proj;
+  }
+
+  private async registerProject(params: RegisterProjectParams): Promise<ProjectSummary> {
+    const { identity } = this.principal();
+    const repoRoot = resolveRepo(params.repoRoot);
+    if (this.control.findBindingByRepo(repoRoot)) throw new DevSyncError('conflict', 'This repository is already registered as a project');
+    const gitFingerprint = await repoFingerprint(repoRoot);
+
+    if (identity.kind === 'dev') {
+      // Phase 1 dev fixture: the personal org id is the user id.
+      const projectId = uuidv7();
+      this.control.db.transaction(() => {
+        this.control.upsertMembership({ projectId, userId: identity.userId, orgId: identity.userId, role: 'OWNER', expiresAt: DEV_MEMBERSHIP_EXPIRY });
+      })();
+      const proj = this.bindLocal(identity, { projectId, orgId: identity.userId, name: params.name, repoRoot, fingerprint: gitFingerprint ?? sha256Hex(repoRoot) });
+      proj.events.append({ type: 'project.registered@1', payload: { name: params.name }, source: 'system', actorType: 'human', authorUserId: identity.userId });
+      return this.summary(projectId, 'OWNER');
+    }
+
+    if (!params.orgId) throw new DevSyncError('invalid_input', 'orgId is required when signed in to DevSync Cloud (see `devsync org list`)');
+    const created = await this.requireCloud().call<{ id: string; orgId: string; name: string }>('POST', `/v1/orgs/${params.orgId}/projects`, {
+      name: params.name, ...(gitFingerprint ? { repoFingerprint: gitFingerprint } : {}),
+    });
+    await this.refreshMemberships();
+    const proj = this.bindLocal(identity, { projectId: created.id, orgId: created.orgId, name: created.name, repoRoot, fingerprint: gitFingerprint ?? sha256Hex(repoRoot) });
+    proj.events.append({ type: 'project.registered@1', payload: { name: created.name }, source: 'system', actorType: 'human', authorUserId: identity.userId });
+    this.log.info({ projectId: created.id }, 'project registered');
+    return this.summary(created.id, this.control.rolesFor(identity.userId).get(created.id));
+  }
+
+  /** Bind an existing cloud project (e.g. one you were invited to) to a local clone of its repository. */
+  private async bindProject(params: BindProjectParams): Promise<ProjectSummary> {
+    const { identity } = this.principal();
+    const cloud = this.requireCloud();
+    const repoRoot = resolveRepo(params.repoRoot);
+    await this.refreshMemberships().catch((err: unknown) => {
+      if (!(err instanceof DevSyncError && err.code === 'unavailable')) throw err;
+    });
+    const member = this.control.cachedProjects(identity.userId).find((p) => p.projectId === params.projectId);
+    if (!member) throw notFound('Project');
+    const remote = await cloud.call<{ id: string; orgId: string; name: string; repoFingerprint: string | null }>('GET', `/v1/projects/${params.projectId}`);
+    const local = await repoFingerprint(repoRoot);
+    if (remote.repoFingerprint && local && remote.repoFingerprint !== local) {
+      throw new DevSyncError('conflict', 'This folder is a different repository from the one the project was created from');
+    }
+    this.bindLocal(identity, { projectId: remote.id, orgId: remote.orgId, name: remote.name, repoRoot, fingerprint: local ?? sha256Hex(repoRoot) });
+    return this.summary(remote.id, member.role);
   }
 
   private listProjects(): ProjectSummary[] {

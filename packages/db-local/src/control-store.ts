@@ -74,6 +74,50 @@ export class ControlStore {
     return identity;
   }
 
+  setCloudIdentity(i: { userId: string; email: string; displayName: string; deviceId: string; cloudUrl: string }): LocalIdentity {
+    if (this.getIdentity()) throw new DevSyncError('conflict', 'This machine already has an identity. Run `devsync logout` first.');
+    this.db
+      .prepare("INSERT INTO local_identity (id, user_id, email, display_name, device_id, cloud_url, kind, created_at) VALUES (1, ?, ?, ?, ?, ?, 'cloud', ?)")
+      .run(i.userId, i.email, i.displayName, i.deviceId, i.cloudUrl, new Date().toISOString());
+    return { userId: i.userId, email: i.email, displayName: i.displayName, deviceId: i.deviceId, kind: 'cloud' };
+  }
+
+  cloudUrl(): string | null {
+    return this.db.prepare<[], { cloud_url: string | null }>('SELECT cloud_url FROM local_identity WHERE id = 1').get()?.cloud_url ?? null;
+  }
+
+  /** Forget who is signed in and every cached membership. Project data files stay on disk but can't be opened. */
+  clearIdentity(): void {
+    this.db.transaction(() => {
+      this.db.prepare('DELETE FROM membership_cache').run();
+      this.db.prepare('DELETE FROM local_sessions').run();
+      this.db.prepare('DELETE FROM local_identity').run();
+    })();
+  }
+
+  /**
+   * Replace a user's cached memberships with the cloud's current list. Anything missing from the list
+   * (removed member, deleted project) is dropped at once, which locks that project locally.
+   */
+  replaceMemberships(userId: string, memberships: ReadonlyArray<{ projectId: string; orgId: string; role: ProjectRole; projectName: string }>, expiresAt: string): void {
+    this.db.transaction(() => {
+      this.db.prepare('DELETE FROM membership_cache WHERE user_id = ?').run(userId);
+      const ins = this.db.prepare('INSERT INTO membership_cache (project_id, user_id, org_id, project_name, role, fetched_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)');
+      const now = new Date().toISOString();
+      for (const m of memberships) ins.run(m.projectId, userId, m.orgId, m.projectName, m.role, now, expiresAt);
+    })();
+  }
+
+  /** Cached cloud projects for a user, bound on this machine or not. */
+  cachedProjects(userId: string, now: Date = new Date()): Array<{ projectId: string; orgId: string; name: string | null; role: ProjectRole }> {
+    return this.db
+      .prepare<[string, string], { project_id: string; org_id: string; project_name: string | null; role: ProjectRole }>(
+        'SELECT project_id, org_id, project_name, role FROM membership_cache WHERE user_id = ? AND expires_at > ? ORDER BY project_name',
+      )
+      .all(userId, now.toISOString())
+      .map((r) => ({ projectId: r.project_id, orgId: r.org_id, name: r.project_name, role: r.role }));
+  }
+
   addBinding(b: ProjectBinding): void {
     try {
       this.db

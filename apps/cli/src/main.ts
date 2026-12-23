@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { isDevSyncError } from '@devsync/core';
 import { DaemonClient, resolvePaths, startDaemon } from '@devsync/daemon';
@@ -6,9 +7,15 @@ const USAGE = `devsync <command>
 
   daemon                                     run the local daemon in the foreground
   status                                     show daemon and identity status
-  dev-identity --email <e> --name <n>        create this machine's development identity (Phase 1 only)
-  project register --name <n> [--repo <dir>] register a repository as a project (default: current dir)
-  project list                               list projects you can access
+  login [--cloud <url>] [--device <name>]    sign this machine in to DevSync Cloud (default $DEVSYNC_CLOUD_URL or http://localhost:8787)
+  logout                                     sign out and revoke this device
+  dev-identity --email <e> --name <n>        local development identity, no cloud (Phase 1)
+  org list | org create --name <n> --slug <s>
+  project register --name <n> --org <id> [--repo <dir>]   create a cloud project for a repository (default: current dir)
+  project available                          cloud projects you belong to, bound here or not
+  project bind --project <id> [--repo <dir>] bind a project you were invited to to your clone
+  project list                               projects bound on this machine
+  sync                                       refresh memberships from the cloud now
   events list --project <id> [--after <n>] [--limit <n>]
   verify --project <id>                      check the project's event hash chain
 
@@ -20,6 +27,10 @@ const { values, positionals } = parseArgs({
     email: { type: 'string' },
     name: { type: 'string' },
     repo: { type: 'string' },
+    org: { type: 'string' },
+    slug: { type: 'string' },
+    cloud: { type: 'string' },
+    device: { type: 'string' },
     project: { type: 'string' },
     after: { type: 'string' },
     limit: { type: 'string' },
@@ -69,7 +80,7 @@ async function main(): Promise<void> {
           const health = await c.health();
           const me = await c.call<{ email: string; displayName: string; kind: string } | null>('identity.whoami');
           print({ health, identity: me }, () =>
-            [`daemon: running (v${health.version}, pid ${health.pid})`, `identity: ${me ? `${me.displayName} <${me.email}> (${me.kind})` : 'none, run devsync dev-identity'}`].join('\n'),
+            [`daemon: running (v${health.version}, pid ${health.pid})`, `identity: ${me ? `${me.displayName} <${me.email}> (${me.kind})` : 'not signed in (run devsync login)'}`].join('\n'),
           );
         });
       } catch (err) {
@@ -82,6 +93,49 @@ async function main(): Promise<void> {
       }
       return;
     }
+    case 'login': {
+      const cloudUrl = values.cloud ?? process.env['DEVSYNC_CLOUD_URL'] ?? 'http://localhost:8787';
+      await withClient(async (c) => {
+        const start = await c.call<{ userCode: string; verificationUriComplete: string; verificationUri: string; expiresIn: number; interval: number }>(
+          'auth.loginStart', { cloudUrl, deviceName: values.device ?? `${process.env['USER'] ?? 'DevSync'} on ${process.platform}` },
+        );
+        console.log(`To sign in, open ${start.verificationUri} and enter the code:\n\n    ${start.userCode}\n\n(or open ${start.verificationUriComplete})\nWaiting for approval…`);
+        const deadline = Date.now() + start.expiresIn * 1000;
+        while (Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, Math.max(start.interval, 1) * 1000));
+          const r = await c.call<{ status: string; identity?: { displayName: string; email: string } }>('auth.loginPoll');
+          if (r.status === 'complete') {
+            print(r, () => `signed in as ${r.identity?.displayName} <${r.identity?.email}>`);
+            return;
+          }
+        }
+        throw new UsageError('the login code expired; run devsync login again');
+      });
+      return;
+    }
+    case 'logout': {
+      const r = await withClient((c) => c.call<{ signedOut: boolean }>('auth.logout'));
+      print(r, () => (r.signedOut ? 'signed out; this device was revoked' : 'not signed in'));
+      return;
+    }
+    case 'sync': {
+      const list = await withClient((c) => c.call<Array<{ projectId: string; name: string | null; role: string; boundTo: string | null }>>('membership.refresh'));
+      print(list, () => `memberships refreshed: ${list.length} project(s)`);
+      return;
+    }
+    case 'org': {
+      if (sub === 'list') {
+        const orgs = await withClient((c) => c.call<Array<{ id: string; name: string; slug: string; role: string }>>('org.list'));
+        print(orgs, () => (orgs.length ? orgs.map((o) => `${o.id}  ${o.role.padEnd(6)}  ${o.slug}  ${o.name}`).join('\n') : 'no organizations'));
+        return;
+      }
+      if (sub === 'create') {
+        const o = await withClient((c) => c.call<{ id: string; slug: string }>('org.create', { name: need('name'), slug: need('slug') }));
+        print(o, () => `created organization ${o.slug} (${o.id})`);
+        return;
+      }
+      break;
+    }
     case 'dev-identity': {
       const me = await withClient((c) => c.call<{ email: string; displayName: string }>('identity.setDev', { email: need('email'), displayName: need('name') }));
       print(me, () => `identity: ${me.displayName} <${me.email}>`);
@@ -89,8 +143,20 @@ async function main(): Promise<void> {
     }
     case 'project': {
       if (sub === 'register') {
-        const p = await withClient((c) => c.registerProject(need('name'), values.repo ?? process.cwd()));
+        const p = await withClient((c) =>
+          c.call<{ name: string; projectId: string; repoRoot: string }>('project.register', { name: need('name'), repoRoot: resolve(values.repo ?? process.cwd()), ...(values.org ? { orgId: values.org } : {}) }),
+        );
         print(p, () => `registered "${p.name}" (${p.projectId}) at ${p.repoRoot}`);
+        return;
+      }
+      if (sub === 'available') {
+        const list = await withClient((c) => c.call<Array<{ projectId: string; name: string | null; role: string; boundTo: string | null }>>('membership.refresh'));
+        print(list, () => (list.length ? list.map((p) => `${p.projectId}  ${p.role.padEnd(9)}  ${p.name ?? ''}  ${p.boundTo ?? '(not bound on this machine)'}`).join('\n') : 'no projects'));
+        return;
+      }
+      if (sub === 'bind') {
+        const p = await withClient((c) => c.call<{ name: string; projectId: string; repoRoot: string; role: string }>('project.bind', { projectId: need('project'), repoRoot: resolve(values.repo ?? process.cwd()) }));
+        print(p, () => `bound "${p.name}" (${p.role}) to ${p.repoRoot}`);
         return;
       }
       if (sub === 'list') {

@@ -6,6 +6,8 @@ import { ActorType, EventSource, Id } from './enums.js';
 export const RegisterProjectParams = z.strictObject({
   name: z.string().trim().min(1).max(100),
   repoRoot: z.string().min(1).max(4096),
+  /** Required when signed in to DevSync Cloud: the organization that will own the project. */
+  orgId: Id.optional(),
 });
 
 export const ProjectRef = z.strictObject({ projectId: Id });
@@ -74,3 +76,12 @@ export interface ProjectSummary {
   role: string;
   boundAt: string;
 }
+
+export const LoginStartParams = z.strictObject({
+  cloudUrl: z.string().min(1).max(2048),
+  deviceName: z.string().trim().min(1).max(100).optional(),
+});
+export const BindProjectParams = z.strictObject({ projectId: Id, repoRoot: z.string().min(1).max(4096) });
+export const CreateOrgParams = z.strictObject({ name: z.string().trim().min(1).max(100), slug: z.string().min(3).max(40) });
+export type LoginStartParams = z.infer<typeof LoginStartParams>;
+export type BindProjectParams = z.infer<typeof BindProjectParams>;

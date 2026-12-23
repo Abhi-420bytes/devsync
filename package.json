@@ -3,13 +3,16 @@
   "private": true,
   "type": "module",
   "packageManager": "pnpm@9.15.4",
-  "engines": { "node": ">=24" },
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
     "lint": "eslint .",
     "test": "vitest run",
     "check": "pnpm typecheck && pnpm lint && pnpm test",
-    "devsync": "tsx apps/cli/src/main.ts"
+    "devsync": "tsx apps/cli/src/main.ts",
+    "cloud": "tsx services/cloud/src/main.ts"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

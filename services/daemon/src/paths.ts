@@ -7,6 +7,7 @@ export interface DaemonPaths {
   controlDb: string;
   projectsDir: string;
   pidFile: string;
+  credentials: string;
 }
 
 /** Everything lives under ~/.devsync (or $DEVSYNC_HOME). */
@@ -18,6 +19,7 @@ export function resolvePaths(home: string = process.env['DEVSYNC_HOME'] ?? join(
     controlDb: join(h, 'control.db'),
     projectsDir: join(h, 'projects'),
     pidFile: join(h, 'daemon.pid'),
+    credentials: join(h, 'credentials.json'),
   };
 }
 

@@ -1,0 +1,12 @@
+{
+  "name": "@devsync/auth",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "dependencies": {
+    "@devsync/core": "workspace:*",
+    "@devsync/crypto": "workspace:*",
+    "@node-rs/argon2": "^2.2.2"
+  }
+}

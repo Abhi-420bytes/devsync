@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ACTIONS, authorize, canGrantRole, type Action, type AgentPrincipal, type UserPrincipal } from '@devsync/authorization';
+import { ACTIONS, ORG_ACTIONS, authorize, authorizeOrg, canGrantOrgRole, canGrantRole, type Action, type AgentPrincipal, type OrgAction, type UserPrincipal } from '@devsync/authorization';
 import type { ProjectRole } from '@devsync/shared-types';
 
 /**
@@ -95,5 +95,36 @@ describe('role ceiling', () => {
     expect(canGrantRole(user('DEVELOPER'), P, 'VIEWER')).toBe(false);
     expect(canGrantRole(agentOf(user('OWNER')), P, 'VIEWER')).toBe(false);
     expect(canGrantRole(user('OWNER', 'project-b'), P, 'VIEWER')).toBe(false);
+  });
+});
+
+describe('organization permissions', () => {
+  const orgUser = (role: 'OWNER' | 'ADMIN' | 'MEMBER'): UserPrincipal => ({ kind: 'user', userId: 'u', projectRoles: new Map(), orgRoles: new Map([['org-1', role]]) });
+  const ORG_MATRIX: Record<OrgAction, [boolean, boolean, boolean]> = {
+    'org.read':            [true, true, true],
+    'org.update':          [true, false, false],
+    'org.delete':          [true, false, false],
+    'org.members.read':    [true, true, true],
+    'org.members.manage':  [true, true, false],
+    'org.projects.create': [true, true, false],
+    'org.audit.read':      [true, true, false],
+  };
+  it('covers every org action', () => expect(Object.keys(ORG_MATRIX).sort()).toEqual([...ORG_ACTIONS].sort()));
+  for (const action of ORG_ACTIONS) {
+    (['OWNER', 'ADMIN', 'MEMBER'] as const).forEach((role, i) => {
+      it(`org ${role} ${ORG_MATRIX[action][i] ? 'may' : 'may not'} ${action}`, () => {
+        expect(authorizeOrg(orgUser(role), action, { orgId: 'org-1' }).allowed).toBe(ORG_MATRIX[action][i]);
+      });
+    });
+  }
+  it('non-members and agents get nothing', () => {
+    expect(authorizeOrg(orgUser('OWNER'), 'org.read', { orgId: 'org-2' }).allowed).toBe(false);
+    expect(authorizeOrg(agentOf(orgUser('OWNER')), 'org.read', { orgId: 'org-1' }).allowed).toBe(false);
+  });
+  it('org role ceiling', () => {
+    expect(canGrantOrgRole(orgUser('ADMIN'), 'org-1', 'ADMIN')).toBe(true);
+    expect(canGrantOrgRole(orgUser('ADMIN'), 'org-1', 'OWNER')).toBe(false);
+    expect(canGrantOrgRole(orgUser('OWNER'), 'org-1', 'OWNER')).toBe(true);
+    expect(canGrantOrgRole(orgUser('MEMBER'), 'org-1', 'MEMBER')).toBe(false);
   });
 });

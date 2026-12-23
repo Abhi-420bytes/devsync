@@ -41,4 +41,24 @@ CREATE TABLE local_sessions (
 );
 `,
   },
+  {
+    // Cloud memberships include projects not yet bound on this machine (so a teammate can bind them).
+    id: '0002_membership_cache_unbound',
+    up: `
+CREATE TABLE membership_cache_new (
+  project_id    TEXT NOT NULL,
+  user_id       TEXT NOT NULL,
+  org_id        TEXT NOT NULL,
+  project_name  TEXT,
+  role          TEXT NOT NULL CHECK (role IN ('OWNER', 'ADMIN', 'DEVELOPER', 'VIEWER')),
+  fetched_at    TEXT NOT NULL,
+  expires_at    TEXT NOT NULL,
+  PRIMARY KEY (project_id, user_id)
+);
+INSERT INTO membership_cache_new (project_id, user_id, org_id, role, fetched_at, expires_at)
+  SELECT project_id, user_id, org_id, role, fetched_at, expires_at FROM membership_cache;
+DROP TABLE membership_cache;
+ALTER TABLE membership_cache_new RENAME TO membership_cache;
+`,
+  },
 ];

@@ -1,0 +1,55 @@
+import { DEFAULT_PASSWORD_PARAMS, type PasswordParams } from '@devsync/auth';
+
+export interface RateLimitConfig {
+  capacity: number;
+  perSecond: number;
+}
+
+export interface CloudConfig {
+  /** Public origin of the cloud, e.g. https://cloud.devsync.dev. Used for links, JWT issuer and the CSRF Origin check. */
+  publicUrl: string;
+  /** Secure cookies with the __Host- prefix. Off only for plain-http local development. */
+  secureCookies: boolean;
+  jwt: { privateKey: Buffer; publicKey: string; kid: string };
+  /** Secret mixed into IP hashes stored in audit logs. */
+  ipHashSalt: string;
+  password: PasswordParams;
+  ttl: {
+    sessionIdleMs: number;
+    sessionAbsoluteMs: number;
+    accessTokenSec: number;
+    refreshTokenMs: number;
+    deviceCodeSec: number;
+    devicePollIntervalSec: number;
+    invitationMs: number;
+    emailVerifyMs: number;
+    passwordResetMs: number;
+  };
+  rateLimits: Record<'login' | 'loginAccount' | 'register' | 'reset' | 'deviceCode' | 'deviceApprove' | 'inviteCreate' | 'inviteAccept', RateLimitConfig>;
+}
+
+const H = 3600_000;
+export const DEFAULT_TTL: CloudConfig['ttl'] = {
+  sessionIdleMs: 12 * H,
+  sessionAbsoluteMs: 7 * 24 * H,
+  accessTokenSec: 600,
+  refreshTokenMs: 30 * 24 * H,
+  deviceCodeSec: 600,
+  devicePollIntervalSec: 5,
+  invitationMs: 7 * 24 * H,
+  emailVerifyMs: 24 * H,
+  passwordResetMs: 30 * 60_000,
+};
+
+export const DEFAULT_RATE_LIMITS: CloudConfig['rateLimits'] = {
+  login: { capacity: 10, perSecond: 10 / 60 },
+  loginAccount: { capacity: 5, perSecond: 5 / 300 },
+  register: { capacity: 5, perSecond: 5 / 3600 },
+  reset: { capacity: 3, perSecond: 3 / 900 },
+  deviceCode: { capacity: 10, perSecond: 10 / 600 },
+  deviceApprove: { capacity: 10, perSecond: 10 / 600 },
+  inviteCreate: { capacity: 30, perSecond: 30 / 3600 },
+  inviteAccept: { capacity: 10, perSecond: 10 / 600 },
+};
+
+export { DEFAULT_PASSWORD_PARAMS };

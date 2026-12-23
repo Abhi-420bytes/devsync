@@ -1,4 +1,4 @@
-import type { ProjectRole } from '@devsync/shared-types';
+import type { OrgRole, ProjectRole } from '@devsync/shared-types';
 
 /** Every permission DevSync checks (ARCHITECTURE §7, plus update.publish from §20). */
 export const ACTIONS = [
@@ -59,6 +59,7 @@ export interface UserPrincipal {
   userId: string;
   deviceId?: string;
   projectRoles: ReadonlyMap<string, ProjectRole>;
+  orgRoles?: ReadonlyMap<string, OrgRole>;
 }
 
 export interface AgentPrincipal {
@@ -116,4 +117,33 @@ export function canGrantRole(principal: Principal, projectId: string, target: Pr
   const role = principal.projectRoles.get(projectId);
   if (role === undefined || !ROLE_ACTIONS[role].has('member.invite')) return false;
   return RANK[target] <= RANK[role];
+}
+
+/** Organization-level permissions (ARCHITECTURE §4). Project content is never granted by an org role, except org OWNER recovery. */
+export const ORG_ACTIONS = ['org.read', 'org.update', 'org.delete', 'org.members.read', 'org.members.manage', 'org.projects.create', 'org.audit.read'] as const;
+export type OrgAction = (typeof ORG_ACTIONS)[number];
+
+const ORG_ROLE_ACTIONS: Readonly<Record<OrgRole, ReadonlySet<OrgAction>>> = {
+  OWNER: new Set<OrgAction>(ORG_ACTIONS),
+  ADMIN: new Set<OrgAction>(['org.read', 'org.members.read', 'org.members.manage', 'org.projects.create', 'org.audit.read']),
+  MEMBER: new Set<OrgAction>(['org.read', 'org.members.read']),
+};
+
+/** Agents never hold organization permissions. */
+export function authorizeOrg(principal: Principal, action: OrgAction, resource: { orgId: string }): Decision {
+  if (!(ORG_ACTIONS as readonly string[]).includes(action)) return { allowed: false, reason: 'unknown_action' };
+  if (principal.kind !== 'user') return { allowed: false, reason: 'agent_limit' };
+  const role = principal.orgRoles?.get(resource.orgId);
+  if (role === undefined) return { allowed: false, reason: 'not_member' };
+  return ORG_ROLE_ACTIONS[role].has(action) ? { allowed: true } : { allowed: false, reason: 'role' };
+}
+
+const ORG_RANK: Readonly<Record<OrgRole, number>> = { MEMBER: 0, ADMIN: 1, OWNER: 2 };
+
+/** Org role ceiling: an org ADMIN can assign MEMBER or ADMIN; only an org OWNER assigns OWNER. */
+export function canGrantOrgRole(principal: Principal, orgId: string, target: OrgRole): boolean {
+  if (principal.kind !== 'user') return false;
+  const role = principal.orgRoles?.get(orgId);
+  if (role === undefined || !ORG_ROLE_ACTIONS[role].has('org.members.manage')) return false;
+  return ORG_RANK[target] <= ORG_RANK[role];
 }
