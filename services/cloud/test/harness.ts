@@ -1,7 +1,7 @@
 import { expect } from 'vitest';
 import { generateAgreementKeyPair, generateSigningKeyPair, sign, type KeyPairMaterial } from '@devsync/crypto';
 import { createLogger } from '@devsync/core';
-import { openPglite } from '@devsync/db-cloud';
+import { openTestDb } from '../../../packages/db-cloud/test/test-db.js';
 import { createCloud, DEFAULT_RATE_LIMITS, DEFAULT_TTL, deviceTokenProof, MemoryMailer, type Cloud, type CloudConfig } from '@devsync/cloud';
 
 export const ORIGIN = 'http://cloud.test';
@@ -34,7 +34,7 @@ export async function startCloud(overrides: Partial<CloudConfig> = {}, opts: { w
     rateLimits: unlimited,
     ...overrides,
   };
-  const db = await openPglite();
+  const db = await openTestDb();
   const mailer = new MemoryMailer();
   const cloud = await createCloud({ config, db, mailer, logger: createLogger({ name: 'test', level: 'silent' }), ...opts });
   return {

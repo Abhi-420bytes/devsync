@@ -158,6 +158,8 @@ export class DaemonService implements ProjectAccess {
   private readonly editorSaves = new Map<string, number>();
   private sweeper: NodeJS.Timeout | null = null;
   private readonly secrets: SecretStore;
+  /** The offline development identity (Phase 1 fixture). The installed daemon refuses it unless DEVSYNC_DEV_IDENTITY=1. */
+  private readonly allowDevIdentity: boolean;
   private readonly open = new Map<string, OpenProject>();
   private readonly startedAt = Date.now();
   private cloud: CloudClient | null = null;
@@ -168,10 +170,11 @@ export class DaemonService implements ProjectAccess {
   constructor(
     private readonly paths: DaemonPaths,
     private readonly log: Logger,
-    opts: { secrets?: SecretStore; watch?: boolean; sync?: SyncOptions } = {},
+    opts: { secrets?: SecretStore; watch?: boolean; sync?: SyncOptions; allowDevIdentity?: boolean } = {},
   ) {
     this.control = ControlStore.open(paths.controlDb);
     this.secrets = opts.secrets ?? new FileSecretStore(paths.credentials);
+    this.allowDevIdentity = opts.allowDevIdentity ?? true;
     this.knowledge = new KnowledgeService({
       openProject: (id) => this.handle(id), binding: (id) => this.control.getBinding(id), settings: (id) => this.settings(id),
       signingKey: () => this.signingKey(), log,
@@ -236,6 +239,7 @@ export class DaemonService implements ProjectAccess {
       return i ? { ...this.publicIdentity(i), cloudUrl: this.control.cloudUrl() } : null;
     },
     'identity.setDev': (p) => {
+      if (!this.allowDevIdentity) throw new DevSyncError('forbidden', 'The development identity is turned off; sign in with `devsync login` (or run the daemon with DEVSYNC_DEV_IDENTITY=1 for offline development)');
       const { email, displayName } = parse(DevIdentityParams, p);
       return this.publicIdentity(this.control.setDevIdentity(email, displayName));
     },

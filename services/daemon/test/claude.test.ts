@@ -93,7 +93,7 @@ describe('session registration (SessionStart)', () => {
   });
 });
 
-describe('file changes verified on disk (PostToolUse)', () => {
+describe('file changes verified on disk (PostToolUse) (Test 9)', () => {
   beforeEach(async () => {
     await hook('SessionStart', { session_id: 'S1', source: 'startup' });
   });
@@ -231,7 +231,7 @@ describe('two agents in one project (Test 1, inferred)', () => {
   });
 });
 
-describe('subagents and session end', () => {
+describe('subagents and session end (Test 9)', () => {
   it('attributes a subagent\'s changes to a child agent of the session', async () => {
     await hook('SessionStart', { session_id: 'S1' });
     await hook('SubagentStart', { session_id: 'S1', agent_id: 'ag-1', agent_type: 'Explore' });

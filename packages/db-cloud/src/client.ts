@@ -30,8 +30,8 @@ export async function openPglite(dataDir?: string): Promise<SqlDatabase> {
 }
 
 /** node-postgres pool. Production connects as a login role that is a member of devsync_app (NOBYPASSRLS). */
-export function openPostgres(connectionString: string): SqlDatabase {
-  const pool = new pg.Pool({ connectionString, max: 10 });
+export function openPostgres(connectionString: string, opts: { max?: number } = {}): SqlDatabase {
+  const pool = new pg.Pool({ connectionString, max: opts.max ?? 10 });
   const wrap = (c: pg.Pool | pg.PoolClient): Queryable => ({
     query: async <T>(sql: string, params?: unknown[]) => (await c.query(sql, params)).rows as T[],
     exec: async (sql: string) => {

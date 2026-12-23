@@ -41,18 +41,22 @@ export function shQuote(s: string): string {
 export interface Launch {
   node: string;
   hookScript: string;
-  tsxCli: string;
+  /** tsx, when running from source; null for the installed bundle, which Node runs directly. */
+  tsxCli: string | null;
   cliMain: string;
   devsyncHome?: string | undefined;
 }
+
+/** True in the installed bundle (`dist/devsync.mjs`), false when running from source. */
+export const BUNDLED = import.meta.url.endsWith('/devsync.mjs');
 
 export function defaultLaunch(): Launch {
   const here = dirname(fileURLToPath(import.meta.url));
   return {
     node: process.execPath,
-    hookScript: join(here, 'hook.ts'),
-    tsxCli: fileURLToPath(import.meta.resolve('tsx/cli')),
-    cliMain: join(here, 'main.ts'),
+    hookScript: join(here, BUNDLED ? 'hook.mjs' : 'hook.ts'),
+    tsxCli: BUNDLED ? null : fileURLToPath(import.meta.resolve('tsx/cli')),
+    cliMain: join(here, BUNDLED ? 'devsync.mjs' : 'main.ts'),
     devsyncHome: process.env['DEVSYNC_HOME'],
   };
 }
@@ -154,7 +158,7 @@ export function mcpAddArgs(l: Launch): string[] {
   return [
     // The name comes before -e: `-e` takes several values and would swallow it (checked against Claude Code 2.1.353).
     'mcp', 'add', '--scope', 'local', 'devsync', ...(l.devsyncHome ? ['-e', `DEVSYNC_HOME=${l.devsyncHome}`] : []),
-    '--', l.node, l.tsxCli, l.cliMain, 'mcp',
+    '--', l.node, ...(l.tsxCli ? [l.tsxCli] : []), l.cliMain, 'mcp',
   ];
 }
 

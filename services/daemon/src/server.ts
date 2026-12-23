@@ -4,6 +4,7 @@ import { DevSyncError, createLogger, type Logger } from '@devsync/core';
 import { Dashboard } from './dashboard.js';
 import { resolvePaths, type DaemonPaths } from './paths.js';
 import { INVALID_REQUEST, MAX_MESSAGE_BYTES, METHOD_NOT_FOUND, PARSE_ERROR, toRpcError, type RpcResponse } from './protocol.js';
+import { openSecretStore, type SecretStoreKind } from './secrets.js';
 import { DaemonService, type SyncOptions } from './service.js';
 
 export interface RunningDaemon {
@@ -52,9 +53,14 @@ function handleLine(service: DaemonService, socket: Socket, line: string, log: L
     send(socket, { jsonrpc: '2.0', id: null, error: PARSE_ERROR });
     return;
   }
+  // `null`, numbers, strings and arrays are valid JSON but not requests: check the shape before reading fields.
+  if (req === null || typeof req !== 'object' || Array.isArray(req)) {
+    send(socket, { jsonrpc: '2.0', id: null, error: INVALID_REQUEST });
+    return;
+  }
   const r = req as { jsonrpc?: unknown; id?: unknown; method?: unknown; params?: unknown };
   const id = typeof r.id === 'number' || typeof r.id === 'string' ? r.id : null;
-  if (r === null || typeof r !== 'object' || r.jsonrpc !== '2.0' || typeof r.method !== 'string' || id === null) {
+  if (r.jsonrpc !== '2.0' || typeof r.method !== 'string' || id === null) {
     send(socket, { jsonrpc: '2.0', id, error: INVALID_REQUEST });
     return;
   }
@@ -82,13 +88,35 @@ function handleLine(service: DaemonService, socket: Socket, line: string, log: L
  * `watch` turns on the human-change watcher (Test 6): on for `devsync daemon`, off by default for embedders and
  * tests that write repository files directly.
  */
-export async function startDaemon(opts: { home?: string; logger?: Logger; watch?: boolean; dashboard?: { port: number; webRoot: string | null }; sync?: SyncOptions } = {}): Promise<RunningDaemon> {
+export interface StartOptions {
+  home?: string;
+  logger?: Logger;
+  watch?: boolean;
+  dashboard?: { port: number; webRoot: string | null };
+  sync?: SyncOptions;
+  /** Where device credentials live: the 0600 file (default), the OS keychain, or the keychain when there is one. */
+  secretStore?: SecretStoreKind;
+  /** Accept the offline development identity (default true for embedders and tests; the CLI turns it off). */
+  allowDevIdentity?: boolean;
+}
+
+export async function startDaemon(opts: StartOptions = {}): Promise<RunningDaemon> {
+  if (process.platform === 'win32') {
+    // The daemon's only boundary is OS file permissions on its socket. Named pipes need their own access control,
+    // which isn't built or tested yet, so the daemon refuses to run rather than run without it.
+    throw new DevSyncError('unavailable', 'DevSync does not run natively on Windows yet; use it inside WSL');
+  }
   const paths = resolvePaths(opts.home);
   const log = opts.logger ?? createLogger({ name: 'devsync-daemon' });
   ensurePrivateDir(paths.home);
   await clearStaleSocket(paths.socketPath);
 
-  const service = new DaemonService(paths, log, { watch: opts.watch ?? false, ...(opts.sync ? { sync: opts.sync } : {}) });
+  const service = new DaemonService(paths, log, {
+    watch: opts.watch ?? false,
+    ...(opts.sync ? { sync: opts.sync } : {}),
+    secrets: openSecretStore(opts.secretStore ?? 'file', paths.home, paths.credentials),
+    allowDevIdentity: opts.allowDevIdentity ?? true,
+  });
   // The local dashboard (§15): off unless asked for, like the watcher.
   let dashboard: Dashboard | null = null;
   if (opts.dashboard) {
@@ -125,7 +153,14 @@ export async function startDaemon(opts: { home?: string; logger?: Logger; watch?
       while ((nl = buf.indexOf('\n')) >= 0) {
         const line = buf.slice(0, nl).trim();
         buf = buf.slice(nl + 1);
-        if (line) handleLine(service, socket, line, log);
+        if (!line) continue;
+        try {
+          handleLine(service, socket, line, log);
+        } catch (err) {
+          // Last line of defence: one bad request must never take the daemon (and every session's hooks) down.
+          log.error({ err }, 'request handler failed');
+          send(socket, { jsonrpc: '2.0', id: null, error: toRpcError(err) });
+        }
       }
     });
     socket.on('error', () => socket.destroy());

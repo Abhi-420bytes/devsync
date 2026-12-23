@@ -11,5 +11,8 @@
     "@devsync/daemon": "workspace:*",
     "@devsync/mcp-server": "workspace:*",
     "@devsync/shared-types": "workspace:*"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
   }
 }

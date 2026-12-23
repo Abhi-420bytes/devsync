@@ -765,7 +765,7 @@ The local schema relies on CHECK constraints, FTS5 virtual tables, append-only a
 
 ### 21.4 Runtime
 - Node 24 is pinned per project with pnpm `use-node-version` (`.npmrc`), so the machine's global Node is untouched.
-- The daemon API is JSON-RPC 2.0 over a Unix socket (`~/.devsync/daemon.sock`, socket 0600 inside a 0700 directory). Windows named pipes come with the install work in Phase 9. The HTTP local API for the dashboard comes in Phase 7.
+- The daemon API is JSON-RPC 2.0 over a Unix socket (`~/.devsync/daemon.sock`, socket 0600 inside a 0700 directory). Windows named pipes were left out in Phase 9: the daemon refuses to run natively on Windows (§21.12). The HTTP local API for the dashboard comes in Phase 7.
 - Phase 1 identity is a dev fixture (`devsync dev-identity`): the personal org id equals the user id, and the OWNER membership doesn't expire. Phase 2 replaces both with cloud identity.
 
 ### 21.5 Identity and cloud (Phase 2)
@@ -777,11 +777,11 @@ The local schema relies on CHECK constraints, FTS5 virtual tables, append-only a
 - **Org ADMIN** creates projects and manages org membership, but sees a project's content only as one of its members. Only org OWNER has implicit project access (recovery).
 - **Daemon membership cache.** It holds every cloud project the user belongs to, bound on this machine or not, so a teammate can bind theirs. It refreshes every 60 s. A project that disappears from the cloud's list is locked at once; when the cloud is unreachable, the last-known list keeps working for a 7-day offline grace period. A refresh token the cloud refuses (revoked device, or a detected reuse) signs the daemon out and deletes credentials and memberships.
 - **Repository fingerprint** = SHA-256 of the repository's root commit(s), so every clone matches. `devsync project bind` refuses a folder whose fingerprint differs from the project's.
-- **Credentials** are kept in a 0600 file in the 0700 DevSync home (the §5.1 fallback). OS keychain storage comes with packaging (Phase 9).
+- **Credentials** are kept in a 0600 file in the 0700 DevSync home (the §5.1 fallback). OS keychain storage was added in Phase 9 (§21.12).
 - **Minimal cloud pages** (`/device`, `/verify-email`, `/reset-password`, `/invite`) are plain HTML with one same-origin script and a strict CSP. They exist so a person can finish these flows before the Next.js cloud target (Phase 7) replaces them.
 - **Cookie CSRF.** Every cookie-authenticated request other than GET must carry `Origin` equal to the cloud's own origin. Bearer-token requests don't need it.
 - **Deferred to Phase 8:** `project_key_epochs`, `project_key_grants`, `sync_events`, `sync_devices`, `sync_checkpoints`.
-- **Not yet exercised by tests:** the node-postgres (`DATABASE_URL`) path. All tests run on PGlite (Postgres compiled to WASM, the same SQL engine). A CI job against real PostgreSQL is part of Phase 9.
+- **Not yet exercised by tests:** the node-postgres (`DATABASE_URL`) path. All tests run on PGlite (Postgres compiled to WASM, the same SQL engine). Phase 9 added the driver path over the wire protocol and a CI job on real PostgreSQL (§21.12).
 
 ### 21.6 Claude integration (Phase 3)
 - **Hook list checked** against Claude Code 2.1.353 (§1.2 #5). Injected context uses `hookSpecificOutput.additionalContext` (SessionStart, UserPromptSubmit and PostToolUse honour it), well under the 10,000-character cap.
@@ -1005,3 +1005,71 @@ The local schema relies on CHECK constraints, FTS5 virtual tables, append-only a
     - A late joiner reading pre-rotation history.
     - Removal rotating again.
   - Unit tests: `packages/sync-protocol` (5), `packages/db-local/test/sync.test.ts` (5), cloud conformance for the new routes.
+
+### 21.12 Stabilization (Phase 9)
+- **The PostgreSQL driver path is tested.** `DEVSYNC_TEST_DB` picks the database the cloud tests use:
+  - unset: PGlite in process
+  - `pg-socket`: PGlite behind the PostgreSQL wire protocol (`@electric-sql/pglite-socket`), reached through node-postgres
+  - a `postgres://` URL: a real server, with one database per test file
+
+  `pnpm test:pg` runs the whole suite through the driver. It passed unchanged: bigint columns come back as strings there and as `bigint` in PGlite, and the code already converted both. CI runs the cloud, RLS, concurrency and cross-machine sync tests on PostgreSQL 17.
+- **Concurrency** (`services/cloud/test/sync-concurrency.test.ts`):
+  - Four devices pushing in parallel get one gap-free `server_seq` order with every event once, and each device's events stay in its own order.
+  - Two devices racing to create the first key: one wins.
+  - The same batch pushed twice at once is stored once and acknowledged identically.
+- **Performance budgets** (`pnpm test:perf`, kept out of `pnpm test`). The project has 6,000 synced file changes, 300 Work Updates and 200 decisions from three teammates. The answers are checked to come from that history.
+
+  Measured on an M-series laptop (p95):
+
+  | What | p95 | Budget |
+  |---|---|---|
+  | `SessionStart` | 40 ms | 400 ms |
+  | `UserPromptSubmit` | 7 ms | 300 ms |
+  | Edit hooks (Pre + PostToolUse with conflict check) | 12 ms | 400 ms |
+  | `ask_team_history` | 5 ms | 800 ms |
+  | Storing 6,500 remote events | 0.55 s | 20 s |
+  | First hook after that (projection catch-up) | 0.34 s | 30 s |
+- **Installable bundle** (`pnpm build:cli`, esbuild) builds into `apps/cli/dist`:
+  - `devsync.mjs`: the CLI, daemon and MCP server
+  - `hook.mjs`: Node built-ins only, for fast hooks
+  - `web/`: the dashboard
+  - a `package.json` naming the two dependencies that can't be bundled: `better-sqlite3` (native) and `typescript` (the conflict engine's parser)
+
+  `devsync init` writes commands that run the bundle with Node directly when installed, and tsx when run from source.
+
+  The entry point checks the Node version first (24+, R5): an older Node gets a clear message and exit 1, and a hook exits 0 silently.
+
+  `apps/cli/test/install.test.ts` lays the bundle out as `npm install` would and drives it only through processes on a fresh home:
+  - daemon start, with 0700/0600 permissions
+  - register and `init`
+  - the written hook command run through `/bin/sh`
+  - an MCP handshake listing the tools
+  - SIGTERM shutdown that removes the socket
+  - the Node 20 refusal
+- **Credentials in the OS keychain.** `DEVSYNC_SECRET_STORE=auto|keychain|file`, where `auto` is the CLI daemon's default and embedders and tests keep the file.
+  - On macOS it uses the login keychain through `/usr/bin/security`. The value is written with `security -i`, so the secret goes over stdin and never appears in a process list.
+  - On Linux it uses the Secret Service (`secret-tool`, which reads the secret from stdin).
+  - One item per DevSync home. Values are base64 and cached in memory after the first read.
+  - Credentials in an existing 0600 file move into the keychain, and the file is deleted only after they read back correctly.
+  - Tested with a stand-in for the tools. Not yet checked against the real macOS keychain or Secret Service.
+- **Development identity off by default.** `devsync daemon` refuses `identity.setDev` unless `DEVSYNC_DEV_IDENTITY=1`. Embedded daemons (tests) still allow it.
+- **Windows.** The daemon's only local boundary is file permissions on its socket. Named pipes would need an explicit security descriptor, which isn't built or tested, so `startDaemon` refuses to run on Windows and points to WSL.
+- **Fuzzing** (fast-check):
+  - The envelope: arbitrary JSON, any bit flipped in the ciphertext or signature, any header field changed, and extra fields. None is accepted and nothing throws.
+  - The daemon: garbage lines on the socket, any method with any parameters, hook payloads of any shape, and MCP tools with any arguments. Each is refused cleanly or answered, never an internal error, and the daemon keeps serving.
+
+  **Found and fixed:** a request line of `null` (valid JSON, not an object) crashed the daemon process, because the handler read `id` before checking the shape. The shape is now checked first, and each line is handled inside a last-resort try/catch so one bad request can't take the daemon down.
+- **Test catalog.** `tests/catalog.test.ts` fails unless every mandated test 1–17 is named by some `describe`/`it` title, so a refactor can't silently drop one. Test 9's suites were labelled.
+- **CI** (`.github/workflows/ci.yml`):
+  - ubuntu and macOS, each running `pnpm check`, `pnpm test:pg`, `pnpm test:perf` and `pnpm build:cli`
+  - a PostgreSQL 17 job
+  - the dashboard end-to-end tests set to required
+
+  It hasn't run yet: the repository has no remote.
+- **Dependency audit.** `pnpm audit` reports no known vulnerabilities (2026-12-23).
+- **Docs.** [README.md](../README.md) covers install, quick start, commands and configuration. [OPERATIONS.md](OPERATIONS.md) covers running the cloud: database roles, configuration, keys, revocation and backups. [SECURITY.md](SECURITY.md) covers what is protected, what the cloud sees, assumptions and known limitations.
+- **Not done in Phase 9:**
+  - The VS Code extension still has only its stand-in tests and the [manual checklist](VSCODE_CHECKLIST.md). Running it in a real VS Code needs a window opened on this machine.
+  - The recovery key (§13.4).
+  - An SMTP mail sender.
+  - The real-keychain check.

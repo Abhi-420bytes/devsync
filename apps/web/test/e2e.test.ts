@@ -11,7 +11,7 @@ import { createCloud, DEFAULT_RATE_LIMITS, DEFAULT_TTL, deviceTokenProof, Memory
 import { createLogger } from '@devsync/core';
 import { generateAgreementKeyPair, generateSigningKeyPair, sign } from '@devsync/crypto';
 import { DaemonClient, startDaemon, type RunningDaemon } from '@devsync/daemon';
-import { openPglite } from '@devsync/db-cloud';
+import { openTestDb } from '../../../packages/db-cloud/test/test-db.js';
 
 /**
  * Dashboard end-to-end (Phase 7): the real static export in a real browser (the installed Chrome, through
@@ -282,7 +282,7 @@ function freePort(): Promise<number> {
 
 describe('cloud dashboard', () => {
   let cloud: Cloud;
-  let db: Awaited<ReturnType<typeof openPglite>>;
+  let db: Awaited<ReturnType<typeof openTestDb>>;
   let mailer: MemoryMailer;
   let origin: string;
   const unlimited = Object.fromEntries(Object.keys(DEFAULT_RATE_LIMITS).map((k) => [k, { capacity: 1e9, perSecond: 1e9 }])) as CloudConfig['rateLimits'];
@@ -327,7 +327,7 @@ describe('cloud dashboard', () => {
       publicUrl: origin, secureCookies: false, jwt: { privateKey: key.privateKey, publicKey: key.publicKey, kid: 'e2e' }, ipHashSalt: 'salt',
       password: { memoryCost: 1024, timeCost: 1, parallelism: 1 }, ttl: { ...DEFAULT_TTL, devicePollIntervalSec: 0 }, rateLimits: unlimited,
     };
-    db = await openPglite();
+    db = await openTestDb();
     mailer = new MemoryMailer();
     cloud = await createCloud({ config, db, mailer, logger: silent, webRoot: OUT });
     await cloud.app.listen({ port, host: '127.0.0.1' });

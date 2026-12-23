@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { DevSyncError, isDevSyncError } from '@devsync/core';
 import { DaemonClient, resolvePaths, startDaemon } from '@devsync/daemon';
+import { BUNDLED } from './init.js';
 
 const USAGE = `devsync <command>
 
@@ -137,8 +138,13 @@ async function main(): Promise<void> {
     case 'daemon': {
       const port = values.port === undefined ? 7341 : Number(values.port);
       if (!Number.isInteger(port) || port < 0 || port > 65535) throw new UsageError('--port must be a port number');
-      const webRoot = process.env['DEVSYNC_WEB_ROOT'] ?? fileURLToPath(new URL('../../web/out', import.meta.url));
-      const d = await startDaemon({ watch: true, dashboard: { port, webRoot } });
+      // The bundle carries the dashboard next to it (dist/web); from source it is the web app's export.
+      const webRoot = process.env['DEVSYNC_WEB_ROOT'] ?? fileURLToPath(new URL(BUNDLED ? './web' : '../../web/out', import.meta.url));
+      const store = process.env['DEVSYNC_SECRET_STORE'] ?? 'auto';
+      if (store !== 'auto' && store !== 'keychain' && store !== 'file') throw new UsageError('DEVSYNC_SECRET_STORE must be auto, keychain or file');
+      const d = await startDaemon({
+        watch: true, dashboard: { port, webRoot }, secretStore: store, allowDevIdentity: process.env['DEVSYNC_DEV_IDENTITY'] === '1',
+      });
       if (d.dashboardUrl) console.log(`dashboard on ${d.dashboardUrl} (sign in with: devsync dashboard)`);
       const stop = () => void d.close().then(() => process.exit(0));
       process.once('SIGINT', stop);

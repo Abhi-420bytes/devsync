@@ -2,7 +2,7 @@
 
 _Last updated: 2026-12-23_
 
-## Current phase: 8 — Team synchronization (complete, not yet committed)
+## Current phase: 9 — Testing & stabilization (complete, not yet committed)
 
 | Phase | Status |
 |---|---|
@@ -14,8 +14,8 @@ _Last updated: 2026-12-23_
 | 5 Collaboration (incl. Work Updates core, §20) | **Complete** (commit a3f9274): Tests 5 and 6, 3+ session concurrency and the §20.6/§20.7 Work Update tests pass |
 | 6 VS Code extension | **Complete** (commit e5aafc2): extension integration tests pass; [manual checklist](docs/VSCODE_CHECKLIST.md) not yet run in real VS Code |
 | 7 Web dashboard | **Complete** (commit fa9669c): both deploy targets, all pages; Playwright tests in Chrome pass, including Test 11 by direct URL (local and cloud) |
-| 8 Team synchronization | **Complete** (not yet committed): Tests 7, 14 (cross-device) and 17 (sync level) and the chaos tests (offline, dropped answers, duplicates, reordering, tampering) pass |
-| 9 Testing & stabilization | Not started |
+| 8 Team synchronization | **Complete** (commit a72fb24): Tests 7, 14 (cross-device) and 17 (sync level) and the chaos tests (offline, dropped answers, duplicates, reordering, tampering) pass |
+| 9 Testing & stabilization | **Complete** (not yet committed): all 17 mandated tests automated (checked by a catalog test); PostgreSQL driver path, concurrency, performance budgets, install test, keychain, fuzzing, CI workflow, docs |
 | 10 SaaS readiness | Not started |
 
 ## Implemented functionality
@@ -55,12 +55,18 @@ _Last updated: 2026-12-23_
 | `services/cloud` (Phase 8) | Sync API: device registry, keys (create, rotate, grant), push with per-event checks and partial accept, pull, real-time stream (SSE) with revocation and removal notices |
 | `packages/db-local` (Phase 8) | `SyncStore` (outbox with wires and backoff, pull checkpoint, other devices' chains, refused events), `remote_sessions` projection |
 | `services/daemon` (Phase 8) | Sync engine (registry → keys → push → pull, fail-closed receiver, real-time stream, backoff), teammates' device keys trusted for approvals, cross-machine conflict re-check with shared conflict ids, `sync.now` / `sync.status` |
+| `apps/cli` (Phase 9) | Installable bundle (`pnpm build:cli`), Node 24 guard, `devsync sync` pushes and pulls |
+| `services/daemon` (Phase 9) | Credentials in the OS keychain (`DEVSYNC_SECRET_STORE`), development identity off unless `DEVSYNC_DEV_IDENTITY=1`, refuses native Windows, request handler hardened |
 | `apps/cli` | `devsync daemon [--port] | dashboard [--no-open] | status | login | logout | sync | org list/create | project register/available/bind/list | events list | verify | dev-identity | init | hook | mcp | decision list/approve/reject | settings show/set | facts | tasks | update [--show/--yes/--file] / list / discard / retract | notifications | conflicts [resolve/dismiss/ack] | locks [break]` |
 
 ## How to run
+See [README.md](README.md) for install and the team quick start, and [docs/OPERATIONS.md](docs/OPERATIONS.md) for running the cloud.
 ```sh
 pnpm install
 pnpm check                      # web build + typecheck + lint + tests
+pnpm test:pg                    # the tests through the PostgreSQL driver
+pnpm test:perf                  # latency budgets
+pnpm build:cli                  # installable bundle in apps/cli/dist
 pnpm build:web                  # build the dashboard (apps/web/out), served by the daemon and the cloud
 pnpm cloud                      # terminal 1: DevSync Cloud on http://localhost:8787 (mail printed to the terminal)
 pnpm devsync daemon             # terminal 2: the local daemon (dashboard on http://127.0.0.1:7341)
@@ -80,7 +86,7 @@ pnpm devsync dashboard          # --no-open prints the link instead
 Environment: `DEVSYNC_HOME` (daemon folder, default `~/.devsync`), `DEVSYNC_WEB_ROOT` (dashboard export, daemon and cloud), `DEVSYNC_CLOUD_URL` (for `login`), `DEVSYNC_CLOUD_DATA` / `DEVSYNC_CLOUD_PORT` / `DEVSYNC_CLOUD_PUBLIC_URL` / `DEVSYNC_CLOUD_MAIL=console|file:<path>` / `DATABASE_URL` (cloud).
 
 ## Tests
-643 passing (`pnpm test`, 36 files). Phase 8 added: two- and three-daemon sync with a chaos proxy 14, sync store and remote sessions 5, envelope and grants 5, conflict ids 1, and cloud conformance cases for the sync routes. Phase 7 added: dashboard end-to-end in Chrome 13, local dashboard server 9, static serving 5, extension dashboard commands 2, cloud pages 2 (replacing 1). Phase 6 added: VS Code extension integration 18. Phase 5 added: conflict engine 9 (including a property test that hunks rebuild the new text), code removal 14, collaboration end-to-end 14, Work Updates end-to-end 15, watcher 8. Phase 4 added: memory engine 31 (including property tests for the trust invariants), knowledge end-to-end 16 (including prompt retention from settings), and the MCP tests updated for opt-in tools. Phase 3 added: daemon Claude integration 17, MCP server 8, hook process and payload contracts 21, `init` 6, cloud-backed checks 2 (plus the removal test extended to hooks and MCP), activity store 3, firewall 5.
+671 passing (`pnpm test`, 42 files), plus 6 performance budgets (`pnpm test:perf`). Phase 9 added: install test 7, keychain and dev-identity switch 7, daemon fuzzing 4, envelope fuzzing 5, sync concurrency 3, test catalog 1. The whole suite also passes through the PostgreSQL driver (`pnpm test:pg`). Phase 8 added: two- and three-daemon sync with a chaos proxy 14, sync store and remote sessions 5, envelope and grants 5, conflict ids 1, and cloud conformance cases for the sync routes. Phase 7 added: dashboard end-to-end in Chrome 13, local dashboard server 9, static serving 5, extension dashboard commands 2, cloud pages 2 (replacing 1). Phase 6 added: VS Code extension integration 18. Phase 5 added: conflict engine 9 (including a property test that hunks rebuild the new text), code removal 14, collaboration end-to-end 14, Work Updates end-to-end 15, watcher 8. Phase 4 added: memory engine 31 (including property tests for the trust invariants), knowledge end-to-end 16 (including prompt retention from settings), and the MCP tests updated for opt-in tools. Phase 3 added: daemon Claude integration 17, MCP server 8, hook process and payload contracts 21, `init` 6, cloud-backed checks 2 (plus the removal test extended to hooks and MCP), activity store 3, firewall 5.
 
 The master specification's test texts aren't in this repository, so test numbers are matched to the behaviour the design describes for them (**inferred**).
 
@@ -116,6 +122,12 @@ The master specification's test texts aren't in this repository, so test numbers
 | 17 (sync level) | A revoked device is signed out by the real-time stream with no call of its own; the admin's device rotates the project key to a new epoch without it, and later events use it; removing a member rotates again; a VIEWER still receives | `sync.test.ts` |
 | Sync chaos | A push whose answer is lost is re-sent and stored once; every push sent twice is stored once; shuffled pull pages are applied in server order; an event altered on the way stops the pull there (nothing stored) until the genuine one arrives | `sync.test.ts` |
 | E2EE and sync | The cloud stores no plaintext (facts, names, Work Update text); Work Updates answer `ask_team_history` on the other machine naming the author; a signed approval made on one machine is APPROVED on the other; someone who joins after a rotation reads the earlier history | `sync.test.ts`, `packages/sync-protocol/test/protocol.test.ts` |
+| Catalog | Every mandated test 1–17 is named by an automated test | `tests/catalog.test.ts` |
+| Concurrency (cloud) | Parallel pushes from four devices: one gap-free order, every event once, each device's order kept; racing key creation has one winner; a batch pushed twice at once is stored once | `services/cloud/test/sync-concurrency.test.ts` |
+| Performance | SessionStart, prompt and edit hooks and MCP tools within budget on 6,500 synced events (measured p95: 40 ms, 7 ms, 12 ms, ≤5 ms) | `services/daemon/perf/latency.perf.ts` |
+| Install | The bundle in a fresh folder: daemon start with private permissions, register, `init`, a hook command through `/bin/sh`, MCP handshake, clean SIGTERM, refusal under Node 20 | `apps/cli/test/install.test.ts` |
+| Fuzzing | Envelope: arbitrary JSON, bit flips, changed or extra fields are never accepted. Daemon: garbage on the socket, any method/params, any hook payload, any MCP arguments never cause an internal error or a crash | `packages/sync-protocol/test/fuzz.test.ts`, `services/daemon/test/fuzz.test.ts` |
+| Credentials | Keychain save/load/clear with the secret never in a command line, migration from the file only after read-back, separate items per home; the dev identity refused unless enabled | `services/daemon/test/secrets.test.ts` |
 | 17 (API) | Revoked device: access token refused on the next request, refresh refused, daemon signs out and locks projects | `devices.test.ts`, `services/daemon/test/cloud-login.test.ts` |
 
 Also run by hand in Phase 3: daemon + `devsync init` in a scratch repo; the hook commands it wrote, run through `/bin/sh` as Claude Code does, took 68–90 ms each and returned context in Claude Code's format; the stdio MCP server, launched as Claude Code would, connected in about 200 ms with clean stdout.
@@ -138,15 +150,18 @@ Also run by hand in Phase 5 (scratch daemon and repo, on Node 24): an agent turn
 - The refusal inside Claude Code (`CLAUDECODE` and similar variables) stops a careless agent from publishing an Update or approving things through the CLI. It is not a boundary: an agent running as the same OS user could unset them (§16, out of scope).
 - The watcher can't tell a person's edit from another program's unless the editor reports the save (Phase 6), so such changes are recorded as `unknown`, never as `human`.
 - A teammate's Update arrives with their wording. Code removal and the detector run when it is published (on their machine) and the detector again when it is received, but text that is neither code nor an instruction is shown as written, labelled UNVERIFIED.
-- The `devsync dev-identity` fixture still exists for offline development. It can't be used together with a cloud login, and should be removed or gated before release (Phase 9).
+- The `devsync dev-identity` fixture is off in the installed daemon unless `DEVSYNC_DEV_IDENTITY=1`. It can't be used together with a cloud login.
+- Keychain storage is tested with a stand-in for `security` / `secret-tool`, not yet against the real macOS keychain or Secret Service.
+- Native Windows is refused (no named-pipe access control); WSL works like Linux.
+- The CI workflow hasn't run yet (no remote), so Linux and real PostgreSQL 17 haven't been exercised; locally everything passes on macOS, PGlite and the driver over the wire protocol.
 - Synced events are signed by the device and encrypted with the project key; the local log is hash-chained. The cloud's device registry is trusted to list the right devices: a cloud that lied about a device's keys could make a receiver accept that device's events (key transparency is not built).
 - Rotation protects new events only: whoever already had an old key can still read what was encrypted with it (§13.4). The org recovery key (§13.4) is not built yet; if every device holding a key is lost, events under it can't be read again.
 - A pull stops at an event it can't verify (fail closed). If the cloud keeps serving an altered event, sync for that project stays stopped until it is fixed; `devsync sync` and `sync.status` show where.
 - The receiver doesn't check the author's role for each event (role history isn't known locally); it relies on the cloud's check at push time.
 - Real-time notices come from one in-process hub, so they work with a single cloud instance (Phase 10: Postgres LISTEN/NOTIFY).
-- Device credentials sit in a 0600 file, not yet the OS keychain (Phase 9).
+- Device credentials go to the OS keychain by default with `devsync daemon` (0600 file fallback when there is none).
 - Rate limits are in memory, so they reset when the cloud restarts and aren't shared between instances (fine for a single instance; Postgres-backed in Phase 10).
-- The node-postgres path is untested; tests use PGlite (see §21.5).
+- Email delivery: there is no SMTP sender; the cloud writes emails to its log or a file (see docs/OPERATIONS.md).
 - Hook payload recording (`DEVSYNC_HOOK_RECORD`) writes raw payloads, which can contain code; it is off unless set, for making test fixtures only.
 - Prompt retention now follows the synced project settings.
 - Allow-listed verification commands run with the developer's OS permissions. Only OWNER/ADMIN can set them, but whoever sets them decides what runs.
@@ -159,6 +174,7 @@ D1–D6 taken as recommended in [§19](docs/ARCHITECTURE.md). D7 decided: prompt
 - 2026-12-23: Added **Work Updates** ([§20](docs/ARCHITECTURE.md)): the developer clicks Update, reviews a draft of their prompts and what changed (no code), and publishes it to the team's agents.
 - 2026-12-23: [§20.7](docs/ARCHITECTURE.md): developer 2's Claude answers questions about developer 1's work from DevSync records, always naming the developer and date (`ask_team_history`).
 - 2026-12-23: Implementation notes [§21](docs/ARCHITECTURE.md): AEAD construction, hand-written SQL migrations for SQLite, schema additions, runtime details.
+- 2026-12-23: Phase 9 notes [§21.12](docs/ARCHITECTURE.md): test database switch (PGlite, driver over the wire protocol, real PostgreSQL), concurrency, latency budgets, installable bundle and Node guard, OS keychain, dev identity off by default, native Windows refused, fuzzing (and the daemon crash it found), test catalog, CI; README, OPERATIONS and SECURITY docs.
 - 2026-12-23: Phase 8 notes [§21.11](docs/ARCHITECTURE.md): envelope as built; non-contiguous device sequence linked by the wire hash chain; partial-accept push; signed key grants and older epochs for current members; fail-closed receiver; SSE instead of WebSocket; remote sessions and shared conflict ids.
 - 2026-12-23: Phase 7 notes [§21.10](docs/ARCHITECTURE.md): one static export with two targets, ids served through `_` pages, hashed-inline-script CSP, the local dashboard's sign-in and request checks, and a deviation from §15: org and device admin link out to the cloud (real browser sign-in) instead of being proxied by the daemon.
 - 2026-12-23: Phase 6 notes [§21.9](docs/ARCHITECTURE.md): extension bundling without native modules, people-facing daemon views, the locked-down Update panel with native confirmation, flagged records shown to people only, tests with a `vscode` stand-in plus a manual checklist; Manage Devices and Open Dashboard wait for Phase 7.
@@ -169,7 +185,7 @@ D1–D6 taken as recommended in [§19](docs/ARCHITECTURE.md). D7 decided: prompt
 
 ## Environment notes
 - System Node is 20.19.2 (end-of-life). The project pins **Node 24.24.0** through `.npmrc` (`use-node-version`); pnpm downloads it into its own folder and uses it for all scripts here.
-- pnpm 9.15.4. Git on `main`: Phases 1–7 committed (aac8cd0, 832542c, a6a33c6, dd100b6, 0a0cc17, a3f9274, e5aafc2, fa9669c); Phase 8 not yet committed.
+- pnpm 9.15.4. Git on `main`: Phases 1–8 committed (aac8cd0, 832542c, a6a33c6, dd100b6, 0a0cc17, a3f9274, e5aafc2, fa9669c, a72fb24); Phase 9 not yet committed.
 - Google Chrome is installed; the dashboard's Playwright tests drive it through `playwright-core` (no browser download).
 - VS Code 1.147 is installed. The extension targets `^1.100.0`. Press F5 (**Run DevSync extension**) to try it in an Extension Development Host.
 - Run the CLI from source with Node 24 (`pnpm exec tsx apps/cli/src/main.ts …`): under the system Node 20 the native SQLite module crashes.

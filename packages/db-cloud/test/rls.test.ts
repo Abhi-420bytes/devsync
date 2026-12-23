@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { uuidv7 } from '@devsync/core';
-import { TenantDb, migrateCloud, openPglite, type DbIdentity, type Queryable, type SqlDatabase } from '@devsync/db-cloud';
+import { TenantDb, migrateCloud, type DbIdentity, type Queryable, type SqlDatabase } from '@devsync/db-cloud';
+import { openTestDb } from './test-db.js';
 
 let db: SqlDatabase;
 let tdb: TenantDb;
@@ -23,7 +24,7 @@ async function createOrgAndProject(k: keyof typeof id, org: string, project: str
 }
 
 beforeAll(async () => {
-  db = await openPglite();
+  db = await openTestDb();
   await migrateCloud(db);
   tdb = new TenantDb(db, { setRole: true });
   for (const k of ['A', 'B', 'C', 'D'] as const) {

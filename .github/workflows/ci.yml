@@ -1,0 +1,70 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  # Tests commit to scratch repositories.
+  GIT_AUTHOR_NAME: ci
+  GIT_AUTHOR_EMAIL: ci@devsync.invalid
+  GIT_COMMITTER_NAME: ci
+  GIT_COMMITTER_EMAIL: ci@devsync.invalid
+  # The dashboard tests drive the runner's installed Chrome; fail instead of skipping when it is missing.
+  DEVSYNC_E2E: required
+
+jobs:
+  check:
+    name: check (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+      # Node 24 comes from .npmrc (use-node-version): pnpm installs and uses it for every script.
+      - run: pnpm install --frozen-lockfile
+      - name: build, typecheck, lint, test
+        run: pnpm check
+      - name: tests through the PostgreSQL driver (pg over the wire protocol)
+        run: pnpm test:pg
+      - name: performance budgets
+        run: pnpm test:perf
+      - name: installable bundle
+        run: pnpm build:cli
+
+  postgres:
+    name: cloud on PostgreSQL 17
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      # Each test file gets its own database on this server (packages/db-cloud/test/test-db.ts).
+      DEVSYNC_TEST_DB: postgres://postgres:postgres@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+      - run: pnpm install --frozen-lockfile
+      - name: cloud, RLS, concurrency and cross-machine sync on a real server
+        run: pnpm exec vitest run packages/db-cloud services/cloud services/daemon/test/sync.test.ts services/daemon/test/cloud-login.test.ts
