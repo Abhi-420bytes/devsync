@@ -1,6 +1,6 @@
 import cookie from '@fastify/cookie';
 import { isUuid, isDevSyncError, DevSyncError, type ErrorCode } from '@devsync/core';
-import Fastify, { type FastifyBaseLogger, type FastifyInstance, type FastifyRequest } from 'fastify';
+import Fastify, { type FastifyBaseLogger, type FastifyInstance, type FastifyRequest, type FastifyServerOptions } from 'fastify';
 import { LimitReachedError, noteLimitReached } from '../modules/plans.js';
 import { authenticate } from './authenticate.js';
 import type { AuthContext, Deps, RouteDef } from './types.js';
@@ -29,7 +29,10 @@ function originOf(url: string): string {
 }
 
 export async function buildApp(deps: Deps, routes: readonly RouteDef[], onRoute?: (method: string, url: string) => void): Promise<FastifyInstance> {
-  const app: FastifyInstance = Fastify({ loggerInstance: deps.log as unknown as FastifyBaseLogger, bodyLimit: 64 * 1024, return503OnClosing: true });
+  const options: FastifyServerOptions = { loggerInstance: deps.log as unknown as FastifyBaseLogger, bodyLimit: 64 * 1024, return503OnClosing: true };
+  // One trusted hop (the host's proxy) when configured; otherwise X-Forwarded-For is ignored.
+  if (deps.config.trustProxy === true) options.trustProxy = (_address: string, hop: number) => hop === 0;
+  const app: FastifyInstance = Fastify(options);
   await app.register(cookie);
   if (onRoute) {
     app.addHook('onRoute', (r) => {

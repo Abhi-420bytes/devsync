@@ -165,14 +165,19 @@ describe('file changes verified on disk (PostToolUse) (Test 9)', () => {
 });
 
 describe('prompts and outcomes stay local (§20)', () => {
-  it('stores the prompt and the final message redacted in local tables, never in the event log', async () => {
+  it('stores the prompt and the final message redacted locally; the shared turn is redacted too, and secrets never reach the log', async () => {
     await hook('SessionStart', { session_id: 'S1' });
     const secret = 'ghp_abcdefghijklmnopqrstuvwxyz0123456789';
     await hook('UserPromptSubmit', { session_id: 'S1', prompt: `use token ${secret} to add rate limiting` });
     await hook('Stop', { session_id: 'S1', last_assistant_message: `Added a limiter. Token was ${secret}.` });
-    const all = JSON.stringify(await events());
-    expect(all).not.toContain('rate limiting');
-    expect(all).not.toContain(secret);
+    const all = await events();
+    expect(JSON.stringify(all)).not.toContain(secret);
+    // The handoff record (§21.14) is the only event with the prompt and the agent's message.
+    const turns = all.filter((e) => e.type === 'agent.turn@1');
+    expect(turns.map((e) => (e.payload as { finished: boolean }).finished)).toEqual([false, true]);
+    expect(JSON.stringify(turns.at(-1)?.payload)).toContain('add rate limiting');
+    expect(JSON.stringify(turns.at(-1)?.payload)).toContain('Added a limiter');
+    expect(JSON.stringify(all.filter((e) => e.type !== 'agent.turn@1'))).not.toContain('rate limiting');
     const { a, close } = activity();
     const s = a.sessionByClaudeId('S1');
     expect(s?.status).toBe('idle');

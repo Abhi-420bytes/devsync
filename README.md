@@ -6,6 +6,8 @@ DevSync lets the Claude Code sessions of everyone on a team share what they know
 - which decisions were approved
 - what a teammate's agent did yesterday
 
+**Handoff.** Every request you give Claude in the project is shared with the team automatically, together with the files Claude changed and Claude's own summary of what it did, under your name. If your Claude stops (your credits run out, you close the laptop), a teammate's next Claude session starts with that list: what you asked, what was finished, what was left unfinished, and which files changed. Code is never sent: the teammate gets the code from git (push your branch). Secrets are redacted and code blocks are removed before anything leaves your machine. An owner or admin can turn this off per project (`devsync settings set --share-turns false`).
+
 It also warns when two agents are about to collide. When you finish a piece of work, you click **Update**. DevSync drafts a summary of your prompts and what changed (never your code), you review it, and your teammates' agents can answer questions about it, naming you.
 
 It has five parts:
@@ -18,7 +20,7 @@ It has five parts:
 | **VS Code extension** | each developer's editor | Views of agents, activity, tasks, decisions, conflicts, and the **Update** button |
 | **Dashboard** | browser | Local pages (served by the daemon) and account and admin pages (served by the cloud) |
 
-How it is built, and why: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Where things stand: [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md). Security model and limits: [docs/SECURITY.md](docs/SECURITY.md). Running the cloud: [docs/OPERATIONS.md](docs/OPERATIONS.md).
+Put the cloud on the internet for free: [docs/DEPLOY_RENDER_NEON.md](docs/DEPLOY_RENDER_NEON.md). How it is built, and why: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Where things stand: [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md). Security model and limits: [docs/SECURITY.md](docs/SECURITY.md). Running the cloud: [docs/OPERATIONS.md](docs/OPERATIONS.md).
 
 ## Requirements
 
@@ -76,7 +78,7 @@ devsync init --repo ~/src/api
 ```
 
 That's it. Restart Claude Code sessions in the repository to pick up the hooks. From now on:
-- Each session starts with what the team knows.
+- Each session starts with what the team knows, including what the last agents were asked and did (handoff).
 - Changes and decisions sync between machines within seconds.
 - Agents are warned about conflicting edits.
 - `devsync update` (or **Update** in VS Code) publishes a Work Update, after you've reviewed it.

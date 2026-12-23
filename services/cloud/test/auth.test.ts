@@ -167,4 +167,22 @@ describe('rate limiting', () => {
       await limited.close();
     }
   });
+
+  it('uses the forwarded client address only behind a trusted proxy, so a forged header gets no fresh allowance', async () => {
+    const limits = { ...DEFAULT_RATE_LIMITS, register: { capacity: 2, perSecond: 0.0001 } };
+    const register = (c: Awaited<ReturnType<typeof startCloud>>, n: number, ip: string) =>
+      c.call('POST', '/v1/auth/register', { body: { email: `p${n}-${ip}@x.test`, password: PASSWORD, displayName: 'P' }, headers: { 'x-forwarded-for': ip } }).then((r) => r.status);
+    const direct = await startCloud({ rateLimits: limits });
+    const proxied = await startCloud({ rateLimits: limits, trustProxy: true });
+    try {
+      // No proxy trusted: every request is the same peer, whatever the header says.
+      expect([await register(direct, 1, '198.51.100.1'), await register(direct, 2, '198.51.100.2'), await register(direct, 3, '198.51.100.3')]).toEqual([202, 202, 429]);
+      // Behind the proxy: each real client has its own allowance.
+      expect([await register(proxied, 1, '198.51.100.1'), await register(proxied, 2, '198.51.100.1'), await register(proxied, 3, '198.51.100.1')]).toEqual([202, 202, 429]);
+      expect(await register(proxied, 4, '198.51.100.2')).toBe(202);
+    } finally {
+      await direct.close();
+      await proxied.close();
+    }
+  });
 });

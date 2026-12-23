@@ -14,6 +14,7 @@ export default function Settings() {
   const [tools, setTools] = useState('');
   const [retention, setRetention] = useState('30');
   const [devsApprove, setDevsApprove] = useState(false);
+  const [shareTurns, setShareTurns] = useState(true);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<unknown>(null);
   useEffect(() => {
@@ -23,6 +24,7 @@ export default function Settings() {
     setTools((s.mcpOptInTools ?? []).join('\n'));
     setRetention(String(s.promptRetentionDays ?? 30));
     setDevsApprove(Boolean(s.developersCanApprove));
+    setShareTurns(s.shareTurns !== false);
   }, [d.data]);
   if (d.error) return <LoadError error={d.error} />;
   if (!d.data) return <Loading />;
@@ -32,7 +34,7 @@ export default function Settings() {
     try {
       await local('settings.update', {
         projectId, verificationCommands: lines(commands), mcpOptInTools: lines(tools),
-        promptRetentionDays: Math.max(0, Math.min(365, Number.parseInt(retention, 10) || 0)), developersCanApprove: devsApprove,
+        promptRetentionDays: Math.max(0, Math.min(365, Number.parseInt(retention, 10) || 0)), developersCanApprove: devsApprove, shareTurns,
       });
       setSaved(true);
     } catch (e) {
@@ -52,6 +54,7 @@ export default function Settings() {
             <TextArea label="Extra MCP tools agents may use (one per line)" value={tools} onChange={(e) => setTools(e.target.value)} />
             <Input label="Keep prompts for (days)" type="number" min={0} max={365} value={retention} onChange={(e) => setRetention(e.target.value)} />
             <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={devsApprove} onChange={(e) => setDevsApprove(e.target.checked)} /> Developers may approve decisions</label>
+            <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={shareTurns} onChange={(e) => setShareTurns(e.target.checked)} /> Share each agent turn with the team automatically (prompt, files changed, the agent&rsquo;s summary; no code)</label>
           </div>
         </Card>
         <ErrorNote error={error} />

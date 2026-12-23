@@ -4,10 +4,10 @@ export { ControlStore, type LocalIdentity, type MemberEntry, type ProjectBinding
 export { openProjectDb, projectIdOf } from './project-db.js';
 export { EventStore, type AppendInput } from './event-store.js';
 export {
-  ProjectionRunner, ALL_PROJECTIONS, REMOTE_MACHINE, remoteSessionsProjection, fileChangesProjection, gitEventsProjection, testRunsProjection, queryFileChanges,
+  ProjectionRunner, ALL_PROJECTIONS, REMOTE_MACHINE, remoteSessionsProjection, turnsProjection, fileChangesProjection, gitEventsProjection, testRunsProjection, queryFileChanges,
   type Projection, type ProjectionEvent, type FileChangeRow,
 } from './projections.js';
-export { ActivityStore, type AgentRow, type SessionRow, type SessionStatus, type ChangeRow, type CommitRow, type StructuredChange, type TestRow } from './activity.js';
+export { ActivityStore, type AgentRow, type SessionRow, type SessionStatus, type ChangeRow, type CommitRow, type StructuredChange, type TestRow, type TurnRow } from './activity.js';
 export { PROJECT_MIGRATIONS } from './schema/project.js';
 export { CONTROL_MIGRATIONS } from './schema/control.js';
 export {

@@ -8,7 +8,10 @@ A summary for people deciding whether to use DevSync and for people running it. 
    - DevSync records that files changed: paths, content hashes, line counts, changed line ranges and symbol names.
    - It never records or sends file contents or diffs.
    - Work Updates have code removed before you review them, and again before publishing.
-2. **Your prompts stay on your machine** until you publish a Work Update that includes them, after reviewing exactly what will be sent.
+2. **Your prompts are shared with your project's members, encrypted, and nothing else is.**
+   - By default each request you give Claude, the list of files it changed and its closing summary are shared automatically as a handoff record (`agent.turn`), so a teammate's agent can continue your work.
+   - Secrets are redacted and code blocks are removed on your machine before the record is made. Teammates' agents read the records as past work, never as instructions, and a request that reads like instructions to agents is withheld.
+   - A project OWNER or ADMIN can turn it off (`shareTurns`); then prompts stay on your machine until you publish a Work Update that includes them.
 3. **The cloud can't read project content.**
    - Every synced event is encrypted on the device with the project key (ChaCha20-Poly1305 with a per-event derived key and random 24-byte nonce, §21.1) and signed with the device's Ed25519 key.
    - Project keys exist only on members' devices. The cloud stores them wrapped (X25519) for each device, signed by the device that wrapped them, so the cloud can't substitute its own key.
@@ -56,6 +59,8 @@ So the cloud can see *who* worked on *which project* *when*, and how much. It ca
 - **Teams can't widen anyone's reach.** Granting a team a role, or adding someone to a team, needs the right to grant that role directly on each project involved. Losing team access revokes like removing a member.
 
 ## Known limitations
+
+- **Shared prompts are only as private as the project.** Anyone who is a member of the project, now or later, can read every shared request and summary (new members get the old keys too). Don't paste anything into a prompt that the whole project shouldn't see. Secret redaction catches known token formats, not every private detail.
 
 - **Device registry trust.** Which devices belong to which person comes from the cloud. Because keys aren't independently verified (no key transparency), a compromised cloud that registered a device of its own for a member could make its events look like that member's.
 - **Old keys.** Removing a member or revoking a device rotates the project key for new events. Anything encrypted earlier stays readable to whoever already held the old key.

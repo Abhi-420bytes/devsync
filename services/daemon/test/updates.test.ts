@@ -111,7 +111,7 @@ describe('publishing a Work Update (§20.3, §20.6)', () => {
     await turn('S1', SECRET_PROMPT, 'src/secret.ts', 'export function hashPassword() {}\n', 'Renamed the helper to hashPassword.');
   });
 
-  it('no prompt leaves the machine before a publish event, and the draft never contains code', async () => {
+  it('before publishing, prompts leave the machine only as shared turns (no code), and the draft never contains code', async () => {
     const { text } = await client.call<{ text: string }>('update.draft', { projectId });
     expect(text).toContain('=== item 1');
     expect(text).toContain('=== item 2');
@@ -121,11 +121,17 @@ describe('publishing a Work Update (§20.3, §20.6)', () => {
     expect(text).not.toContain('new Map<string, User>');
     expect(text).toContain('Login is now about 3x faster.');
 
-    // Before publishing, no event (everything the outbox can send) carries a prompt or a result.
-    const all = JSON.stringify(await events());
-    expect(all).not.toContain('make the login faster');
-    expect(all).not.toContain('BLUEFALCON');
-    expect(all).not.toContain('3x faster');
+    // Before publishing, only the automatic handoff records (agent.turn, §21.14) carry prompts and results, with code
+    // removed; no other event does.
+    const all = await events();
+    const others = JSON.stringify(all.filter((e) => e.type !== 'agent.turn@1'));
+    expect(others).not.toContain('make the login faster');
+    expect(others).not.toContain('BLUEFALCON');
+    expect(others).not.toContain('3x faster');
+    const turns = JSON.stringify(all.filter((e) => e.type === 'agent.turn@1'));
+    expect(turns).toContain('make the login faster');
+    expect(turns).toContain('3x faster');
+    for (const code of ['SELECT * FROM users', 'new Map<string, User>', '```']) expect(turns).not.toContain(code);
     expect(await events('update.published@1')).toHaveLength(0);
   });
 

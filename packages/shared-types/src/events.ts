@@ -232,6 +232,22 @@ export const EVENT_SCHEMAS = {
     note: z.string().max(2000).nullable(),
   }),
   'update.retracted@1': z.strictObject({ update_id: z.uuid() }),
+  /**
+   * One agent turn, shared automatically for handoff: what the person asked, which files the agent changed and the
+   * agent's own closing summary. Sent when the prompt is submitted (finished: false), so it survives a session that
+   * stops mid-turn (credits used up, crash), and again when the turn ends. Secrets redacted, code removed; never code.
+   */
+  'agent.turn@1': z.strictObject({
+    claude_session_id: z.string().min(1).max(200),
+    agent_label: z.string().min(1).max(200),
+    asked: z.string().max(4000).nullable(),
+    result: z.string().max(4000).nullable(),
+    code_removed: z.boolean(),
+    files: z.array(UpdateFile).max(100),
+    branch: z.string().max(255).nullable(),
+    started_at: z.iso.datetime(),
+    finished: z.boolean(),
+  }),
 } as const;
 
 export type EventType = keyof typeof EVENT_SCHEMAS;

@@ -12,7 +12,7 @@ import {
 } from '@devsync/shared-types';
 import { MESSAGE_NOTE, type CollabService } from '../collab/service.js';
 import type { KnowledgeService, Viewer } from '../knowledge/service.js';
-import type { UpdateService } from '../updates/service.js';
+import { clean, filesOf, type UpdateService } from '../updates/service.js';
 import type { RepoWatcher } from '../watcher.js';
 import type { z } from 'zod';
 import {
@@ -58,6 +58,8 @@ const FILE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
 const PROMPT_RETENTION_DAYS = 30;
 const MAX_PROMPT_CHARS = 20_000;
 const MAX_OUTCOME_CHARS = 20_000;
+/** Prompt and closing message as shared with the team in agent.turn (after code removal). */
+const TURN_TEXT_MAX = 4000;
 const PENDING_TTL_MS = 30 * 60_000;
 const MAX_PENDING = 64;
 const MCP_TOKEN_TTL_MS = 24 * 3600_000;
@@ -76,6 +78,8 @@ interface Live {
   subagents: Map<string, AgentRow>;
   pending: Map<string, Pending>;
   lastPromptContext: string | null;
+  /** The turn in progress (shared for handoff), from the prompt until the agent stops. */
+  turn: { asked: string | null; codeRemoved: boolean; startedAt: string } | null;
 }
 
 interface McpSession {
@@ -189,6 +193,12 @@ export class ClaudeIntegration {
       return null;
     });
     if (updates) sections.push(updates);
+    try {
+      const handoff = this.access.updates.handoffSection(v);
+      if (handoff) sections.push(handoff);
+    } catch (err) {
+      this.log.warn({ err }, 'handoff section failed');
+    }
     sections.push(...this.access.collab.noticeSections(v));
     return sessionStartPackage(v, source, sections);
   }
@@ -251,7 +261,7 @@ export class ClaudeIntegration {
     }
     const live: Live = {
       claudeSessionId, projectId: r.binding.projectId, projectName: r.binding.name, repoRoot: r.binding.repoRoot, session: row, agent,
-      subagents: new Map(), pending: new Map(), lastPromptContext: null,
+      subagents: new Map(), pending: new Map(), lastPromptContext: null, turn: null,
     };
     this.live.set(claudeSessionId, live);
     return live;
@@ -343,6 +353,11 @@ export class ClaudeIntegration {
         // Stored locally only, redacted, for the Work Update draft (§20.2). Never synced. Retention 0 = not kept.
         const keepDays = this.retentionDays(r.binding.projectId);
         if (keepDays > 0) activity.addPrompt({ sessionId: live.session.id, text: redactString(prompt.slice(0, MAX_PROMPT_CHARS)), retainedUntil: plusDays(keepDays) });
+        // Shared at once (unfinished), so the team still learns what was asked if this session stops mid-turn.
+        if (live.turn) this.shareTurn(r, live, 'abandon');
+        const asked = clean(prompt.slice(0, MAX_PROMPT_CHARS), TURN_TEXT_MAX);
+        live.turn = { asked: asked.text, codeRemoved: asked.codeRemoved, startedAt: new Date().toISOString() };
+        this.shareTurn(r, live, 'start');
         const pkg = this.promptContext(r, live.session, prompt);
         if (!pkg || pkg === live.lastPromptContext) return {};
         live.lastPromptContext = pkg;
@@ -374,6 +389,7 @@ export class ClaudeIntegration {
         if (i.last_assistant_message) {
           activity.addOutcome({ sessionId: live.session.id, promptId: activity.latestPromptId(live.session.id), text: redactString(i.last_assistant_message.slice(0, MAX_OUTCOME_CHARS)) });
         }
+        this.shareTurn(r, live, 'finish', i.last_assistant_message ?? null);
         return {};
       }
       case 'SubagentStart': {
@@ -477,6 +493,8 @@ export class ClaudeIntegration {
     if (!agent) return {};
     proj.activity.setStatus(row.id, 'completed');
     if (live) proj.activity.addSummary(row.id, this.extractiveSummary(live));
+    // A turn the agent never finished (stopped, out of credits): its files so far, still marked unfinished.
+    if (live?.turn) this.shareTurn(r, live, 'abandon');
     this.access.collab.releaseSessionLocks(r.binding.projectId, row);
     this.append(r, { agent, session: row }, 'session.ended@1', { claude_session_id: i.session_id, ...(i.reason ? { reason: i.reason.slice(0, 100) } : {}) });
     this.live.delete(i.session_id);
@@ -489,6 +507,37 @@ export class ClaudeIntegration {
       }).catch(() => undefined);
     }
     return {};
+  }
+
+  /**
+   * Share the current turn with the team (agent.turn, §21.14).
+   * - start: right after the prompt, so it's known even if the session stops mid-turn (credits used up, crash).
+   * - finish: the agent stopped normally; adds the files it changed and its closing message.
+   * - abandon: a new prompt or the session's end came first; adds the files so far, still marked unfinished.
+   * Nothing is shared when the project turns `shareTurns` off.
+   */
+  private shareTurn(r: Resolved, live: Live, mode: 'start' | 'finish' | 'abandon', lastMessage: string | null = null): void {
+    const turn = live.turn;
+    if (!turn) return;
+    if (mode !== 'start') live.turn = null;
+    let share = true;
+    try {
+      share = this.access.settings(live.projectId).shareTurns !== false;
+    } catch {
+      // Settings unreadable (not loaded yet): the default is to share.
+    }
+    if (!share) return;
+    const { activity } = this.access.openProject(live.projectId);
+    const files = mode === 'start' ? [] : filesOf(activity.changes({ sessionId: live.session.id, since: turn.startedAt, limit: 500 }));
+    const result = clean(mode === 'finish' ? lastMessage : null, TURN_TEXT_MAX);
+    try {
+      this.append(r, { agent: live.agent, session: live.session }, 'agent.turn@1', {
+        claude_session_id: live.claudeSessionId, agent_label: live.agent.label, asked: turn.asked, result: result.text,
+        code_removed: turn.codeRemoved || result.codeRemoved, files, branch: live.session.branch, started_at: turn.startedAt, finished: mode === 'finish',
+      });
+    } catch (err) {
+      this.log.warn({ err }, 'could not record the agent turn');
+    }
   }
 
   /** Facts only, from DevSync's own records: files, commits and tests of the session. */

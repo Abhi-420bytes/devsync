@@ -121,6 +121,9 @@ export function sessionStartPackage(v: ViewContext, source: string, knowledge: S
     ],
   });
   const k = (title: string) => knowledge.find((x) => x.title === title);
+  // First, so the next agent knows where the last one stopped (it survives the size limit).
+  const handoff = k('Handoff: latest agent work');
+  if (handoff) sections.push(handoff);
   for (const t of ['Verified facts', 'Approved decisions']) {
     const sec = k(t);
     if (sec) sections.push(sec);

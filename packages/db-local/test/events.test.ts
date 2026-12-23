@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { uuidv7 } from '@devsync/core';
-import { EventStore, ProjectionRunner, fileChangesProjection, openProjectDb, queryFileChanges } from '@devsync/db-local';
+import { ActivityStore, EventStore, ProjectionRunner, fileChangesProjection, openProjectDb, queryFileChanges, turnsProjection } from '@devsync/db-local';
 import { tempDir } from './helpers.js';
 
 const USER = 'user-1';
@@ -119,5 +119,53 @@ describe('projections', () => {
     db.prepare("INSERT INTO file_changes (id, project_id, event_id, path, change_type, lines_added, lines_removed, actor_type, author_user_id, at) SELECT 'junk', project_id, 'junk', 'x', 'added', 0, 0, 'human', 'u', 'now' FROM sync_state").run();
     new ProjectionRunner(db, [{ ...fileChangesProjection, version: fileChangesProjection.version + 1 }]).catchUp();
     expect(queryFileChanges(db, { limit: 10 }).map((r) => r.path)).toEqual(['a.ts']);
+  });
+});
+
+describe('shared agent turns (team_turns)', () => {
+  const turn = (author: string, extra: object = {}) => ({
+    type: 'agent.turn@1',
+    payload: {
+      claude_session_id: 'S1', agent_label: 'alice/claude-1', asked: 'add rate limiting', result: null, code_removed: false, files: [],
+      branch: 'main', started_at: '2026-12-23T10:00:00.000Z', finished: false, ...extra,
+    },
+    source: 'hook' as const,
+    actorType: 'agent' as const,
+    authorUserId: author,
+  });
+  const file = { path: 'src/a.ts', change: 'modified', added: 2, removed: 1, symbols: ['login'] };
+
+  it('the turn\'s finished record completes its start record; a late unfinished copy does not undo it; rebuilds agree', () => {
+    const { db, store } = setup();
+    const runner = new ProjectionRunner(db, [turnsProjection]);
+    const activity = new ActivityStore(db);
+    store.append(turn(USER));
+    runner.catchUp();
+    expect(activity.turns({ limit: 10 })).toMatchObject([{ asked: 'add rate limiting', finished: false, files: [] }]);
+    store.append(turn(USER, { result: 'Added a limiter', files: [file], finished: true }));
+    store.append(turn(USER, { files: [], finished: false }));
+    runner.catchUp();
+    const done = activity.turns({ limit: 10 });
+    expect(done).toMatchObject([{ result: 'Added a limiter', finished: true, files: [file] }]);
+    expect(activity.turns({ path: 'src/a.ts', limit: 10 })).toHaveLength(1);
+    expect(activity.turns({ path: 'src/b.ts', limit: 10 })).toHaveLength(0);
+    runner.rebuild('team_turns');
+    expect(activity.turns({ limit: 10 })).toEqual(done);
+  });
+
+  it('one person\'s turn can\'t be overwritten by another, and only agent hook events count', () => {
+    const { db, store } = setup();
+    const runner = new ProjectionRunner(db, [turnsProjection]);
+    const activity = new ActivityStore(db);
+    store.append(turn(USER));
+    store.append(turn('user-2', { asked: 'something else', result: 'forged', finished: true }));
+    store.append({ ...turn('user-3'), actorType: 'human' as const });
+    store.append({ ...turn('user-4'), source: 'mcp' as const });
+    runner.catchUp();
+    const rows = activity.turns({ limit: 10 });
+    expect(rows.map((r) => r.authorUserId).sort()).toEqual([USER, 'user-2']);
+    expect(rows.find((r) => r.authorUserId === USER)).toMatchObject({ asked: 'add rate limiting', result: null });
+    expect(activity.turns({ authorUserIds: ['user-2'], limit: 10 })).toHaveLength(1);
+    expect(activity.turns({ authorUserIds: [], limit: 10 })).toHaveLength(0);
   });
 });

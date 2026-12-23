@@ -198,7 +198,31 @@ export const remoteSessionsProjection: Projection = {
 };
 
 /** Every projection the daemon runs, in order. */
-export const ALL_PROJECTIONS: readonly Projection[] = [fileChangesProjection, gitEventsProjection, testRunsProjection, remoteSessionsProjection];
+/** `agent.turn` events (this machine's and teammates') → team_turns, for handoff. */
+export const turnsProjection: Projection = {
+  name: 'team_turns',
+  version: 1,
+  types: ['agent.turn@1'],
+  reset: (db) => {
+    db.prepare('DELETE FROM team_turns').run();
+  },
+  apply: (db, e) => {
+    // Only agents record turns; anything else claiming to be one is ignored.
+    if (e.actorType !== 'agent' || e.source !== 'hook') return;
+    const p = e.payload as EventPayload<'agent.turn@1'>;
+    db.prepare(
+      `INSERT INTO team_turns (id, project_id, event_id, author_user_id, device_id, session_id, claude_session_id, agent_label, asked, result, code_removed, files, branch, started_at, finished, at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (author_user_id, claude_session_id, started_at) DO UPDATE SET
+         event_id = excluded.event_id, result = COALESCE(excluded.result, team_turns.result), files = excluded.files,
+         code_removed = MAX(team_turns.code_removed, excluded.code_removed), finished = MAX(team_turns.finished, excluded.finished), at = excluded.at
+       WHERE team_turns.finished = 0`,
+    ).run(uuidv7(), e.projectId, e.eventId, e.authorUserId, e.deviceId, e.sessionId, p.claude_session_id, p.agent_label, p.asked, p.result,
+      p.code_removed ? 1 : 0, JSON.stringify(p.files), p.branch, p.started_at, p.finished ? 1 : 0, e.createdAt);
+  },
+};
+
+export const ALL_PROJECTIONS: readonly Projection[] = [fileChangesProjection, gitEventsProjection, testRunsProjection, remoteSessionsProjection, turnsProjection];
 
 export interface FileChangeRow {
   eventId: string;

@@ -33,7 +33,7 @@ const USAGE = `devsync <command>
   mcp                                        DevSync MCP server over stdio (used by Claude Code)
   decision list [--status <s>] | decision approve <D-ref> | decision reject <D-ref>
                                              review decisions agents proposed; approvals are signed by this device
-  settings show | settings set [--verify-command <cmd>]... [--developers-can-approve true|false] [--enable-tool <name>]...
+  settings show | settings set [--verify-command <cmd>]... [--developers-can-approve true|false] [--share-turns true|false] [--enable-tool <name>]...
                                              project settings (OWNER/ADMIN to change)
   facts [--refresh]                          verified facts read from the repository's manifests
   tasks                                      tasks agents reported, with their verification
@@ -66,6 +66,7 @@ const { values, positionals } = parseArgs({
     refresh: { type: 'boolean', default: false },
     'verify-command': { type: 'string', multiple: true },
     'developers-can-approve': { type: 'string' },
+    'share-turns': { type: 'string' },
     'enable-tool': { type: 'string', multiple: true },
     show: { type: 'boolean', default: false },
     yes: { type: 'boolean', default: false },
@@ -416,10 +417,13 @@ async function main(): Promise<void> {
           personOnly('devsync settings set');
           const flag = values['developers-can-approve'];
           if (flag !== undefined && flag !== 'true' && flag !== 'false') throw new UsageError('--developers-can-approve takes true or false');
+          const share = values['share-turns'];
+          if (share !== undefined && share !== 'true' && share !== 'false') throw new UsageError('--share-turns takes true or false');
           const patch = {
             projectId,
             ...(values['verify-command'] ? { verificationCommands: values['verify-command'] } : {}),
             ...(flag !== undefined ? { developersCanApprove: flag === 'true' } : {}),
+            ...(share !== undefined ? { shareTurns: share === 'true' } : {}),
             ...(values['enable-tool'] ? { mcpOptInTools: values['enable-tool'] } : {}),
           };
           if (Object.keys(patch).length === 1) throw new UsageError('settings set needs at least one setting');

@@ -178,6 +178,7 @@ const EVENT_ACTIONS: Readonly<Record<string, Action>> = {
   'conflict.resolved': 'conflict.propose',
   'update.published': 'update.publish',
   'update.retracted': 'update.publish',
+  'agent.turn': 'memory.write',
 };
 
 /** `file.changed@3` → `memory.write`; null for a type no device may share. */

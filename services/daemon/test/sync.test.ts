@@ -536,6 +536,80 @@ describe('roles and revocation at the sync level (Test 17)', () => {
   });
 });
 
+describe('handoff: agent turns shared automatically (§21.14)', () => {
+  it('a teammate\'s new session learns what was asked, what changed and that it stopped mid-turn; the finished turn adds the summary', async () => {
+    const dave = await startDev('dave', await signup(t, 'dave@team.test', 'Dave Kim'), directUrl);
+    await login(dave);
+    await t.call('POST', `/v1/projects/${projectId}/invitations`, { cookie: alice.user.cookie, body: { email: dave.user.email, role: 'DEVELOPER' } });
+    expect((await t.call('POST', '/v1/invitations/accept', { cookie: dave.user.cookie, body: { token: tokenFrom(t.mailer.last(dave.user.email)?.text) } })).status).toBe(200);
+    await dave.client.call('membership.refresh');
+    dave.repo = join(base, 'repo-d');
+    git('clone', '-q', alice.repo, dave.repo);
+    await dave.client.call('project.bind', { projectId, repoRoot: dave.repo });
+
+    // Alice asks; her agent edits a file; then the session stops with no Stop hook (credits used up).
+    await hook(alice, 'SessionStart', { session_id: 'H1', source: 'startup' });
+    await hook(alice, 'UserPromptSubmit', { session_id: 'H1', prompt: 'add rate limiting to the login handler, token sk-live-abcdefghijklmnop1234 is in env' });
+    await edit(alice, 'H1', 'src/limits.ts', 'export const LOGIN_LIMIT = 5;\n');
+    await hook(alice, 'SessionEnd', { session_id: 'H1', reason: 'other' });
+
+    const aliceTurns = (await events(alice)).filter((e) => e.type === 'agent.turn@1');
+    expect(aliceTurns.length).toBeGreaterThan(0);
+    // Both of her records must arrive: the one sent with the prompt, and the one from the session's end with the file.
+    const sawTurn = async () => (await events(dave)).some((e) => e.type === 'agent.turn@1' && JSON.stringify(e.payload).includes('src/limits.ts'));
+    const end = Date.now() + 20_000;
+    while (!(await sawTurn())) {
+      if (Date.now() > end) throw new Error('Dave never received Alice\'s turn');
+      await alice.client.call('sync.now', { projectId });
+      await dave.client.call('sync.now', { projectId });
+    }
+    const start = ctx(await hook(dave, 'SessionStart', { session_id: 'D1', source: 'startup' }));
+    expect(start).toContain('Handoff: latest agent work');
+    expect(start).toContain('Alice Chen');
+    expect(start).toContain('add rate limiting to the login handler');
+    expect(start).toContain('UNFINISHED');
+    expect(start).toContain('src/limits.ts');
+    expect(start).not.toContain('sk-live-abcdefghijklmnop1234');
+    // Asking about the file finds it too.
+    const { token } = await dave.client.call<{ token: string }>('mcp.attach', { cwd: dave.repo, claudeSessionId: 'D1' });
+    const answer = (await dave.client.call<{ text: string }>('mcp.call', { token, tool: 'ask_team_history', args: { question: 'who changed src/limits.ts?' } })).text;
+    expect(answer).toContain('Alice Chen');
+    expect(answer).toContain('add rate limiting to the login handler');
+    // The cloud stores it encrypted: no prompt text in the database.
+    const rows = JSON.stringify(await t.cloud.deps.owner.query('SELECT * FROM sync_events WHERE project_id = $1', [projectId]));
+    expect(rows).not.toContain('rate limiting');
+
+    // A turn that finishes normally carries the agent's summary, without code.
+    await hook(alice, 'SessionStart', { session_id: 'H2', source: 'startup' });
+    await hook(alice, 'UserPromptSubmit', { session_id: 'H2', prompt: 'now add a test for the login limit' });
+    await edit(alice, 'H2', 'src/limits.test.ts', 'test("limit", () => {});\n');
+    await hook(alice, 'Stop', { session_id: 'H2', last_assistant_message: 'Added a test for LOGIN_LIMIT in src/limits.test.ts. Next step: wire the limit into the handler.\n```ts\nconst secretCode = 1;\n```' });
+    const end2 = Date.now() + 20_000;
+    let text = '';
+    while (!text.includes('wire the limit into the handler')) {
+      if (Date.now() > end2) throw new Error(`finished turn not received: ${text.slice(0, 500)}`);
+      await alice.client.call('sync.now', { projectId });
+      await dave.client.call('sync.now', { projectId });
+      text = ctx(await hook(dave, 'SessionStart', { session_id: `D${Date.now()}`, source: 'startup' }));
+    }
+    const line = text.split('\n').find((l) => l.includes('now add a test for the login limit')) ?? '';
+    expect(line).toContain("Agent's summary");
+    expect(line).toContain('src/limits.test.ts');
+    expect(line).not.toContain('UNFINISHED');
+    expect(text).not.toContain('secretCode');
+  });
+
+  it('turning shareTurns off stops sharing new turns', async () => {
+    await alice.client.call('settings.update', { projectId, shareTurns: false });
+    const before = (await events(alice)).filter((e) => e.type === 'agent.turn@1').length;
+    await hook(alice, 'SessionStart', { session_id: 'H3', source: 'startup' });
+    await hook(alice, 'UserPromptSubmit', { session_id: 'H3', prompt: 'private experiment' });
+    await hook(alice, 'Stop', { session_id: 'H3', last_assistant_message: 'done' });
+    expect((await events(alice)).filter((e) => e.type === 'agent.turn@1').length).toBe(before);
+    await alice.client.call('settings.update', { projectId, shareTurns: true });
+  });
+});
+
 describe('organization recovery key (§13.4, Phase 10)', () => {
   it('an owner who loses every device restores the project keys on a new one and reads the whole history', async () => {
     const orgId = (await t.cloud.deps.owner.query<{ org_id: string }>('SELECT org_id FROM projects WHERE id = $1', [projectId]))[0]!.org_id;

@@ -81,6 +81,7 @@ const SettingsUpdate = z.strictObject({
   developersCanApprove: z.boolean().optional(),
   mcpOptInTools: z.array(z.string().min(1).max(100)).max(100).optional(),
   promptRetentionDays: z.int().min(0).max(365).optional(),
+  shareTurns: z.boolean().optional(),
 });
 const DecideParams = z.strictObject({ projectId: z.uuid(), ref: z.string().min(4).max(64), verdict: z.enum(['approved', 'rejected']) });
 const DraftEditsParams = z.strictObject({

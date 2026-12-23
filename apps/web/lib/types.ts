@@ -11,7 +11,7 @@ export interface Conflict { ref: string; type: string; severity: string; status:
 export interface Lock { ref: string; lockId: string; path: string; holder: string | null; reason: string | null; expiresAt: string; state: string }
 export interface UpdateEntry { ref: string; author: string; authorUserId: string; mine: boolean; headline: string | null; status: string; publishedAt: string | null; items: number; flagged: number }
 export interface Member { userId: string; name: string; role: string; active: boolean; me: boolean }
-export interface ProjectSettings { verificationCommands?: string[]; mcpOptInTools?: string[]; promptRetentionDays?: number; developersCanApprove?: boolean }
+export interface ProjectSettings { verificationCommands?: string[]; mcpOptInTools?: string[]; promptRetentionDays?: number; developersCanApprove?: boolean; shareTurns?: boolean }
 export interface Notification { kind: string; at: string; text: string }
 
 export interface UpdateFile { path: string; change: string; added: number; removed: number; symbols: string[] }

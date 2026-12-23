@@ -103,6 +103,24 @@ function labelPart(s: string): string {
   return s.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'agent';
 }
 
+/** One finished agent turn shared for handoff (agent.turn events from any machine). */
+export interface TurnRow {
+  eventId: string;
+  authorUserId: string;
+  deviceId: string;
+  sessionId: string | null;
+  agentLabel: string;
+  asked: string | null;
+  result: string | null;
+  codeRemoved: boolean;
+  files: Array<{ path: string; change: string; added: number; removed: number; symbols: string[] }>;
+  branch: string | null;
+  startedAt: string;
+  /** False while the turn runs, and for good if the session stopped before the agent finished (credits, crash). */
+  finished: boolean;
+  at: string;
+}
+
 export class ActivityStore {
   readonly projectId: string;
 
@@ -289,6 +307,28 @@ export class ActivityStore {
   }
 
   // ── Activity queries (read models from projections) ──────────────────────────────────
+
+  /** Shared agent turns, newest first. `path` matches turns that changed that file. */
+  turns(q: { since?: string | undefined; until?: string | undefined; authorUserIds?: readonly string[] | undefined; excludeSessionId?: string | undefined; path?: string | undefined; limit: number }): TurnRow[] {
+    const where: string[] = [];
+    const args: unknown[] = [];
+    if (q.since) { where.push('at >= ?'); args.push(q.since); }
+    if (q.until) { where.push('at <= ?'); args.push(q.until); }
+    if (q.authorUserIds) { where.push(`author_user_id IN (${q.authorUserIds.map(() => '?').join(',') || "''"})`); args.push(...q.authorUserIds); }
+    if (q.excludeSessionId) { where.push('(session_id IS NULL OR session_id <> ?)'); args.push(q.excludeSessionId); }
+    if (q.path) { where.push("EXISTS (SELECT 1 FROM json_each(team_turns.files) WHERE json_extract(value, '$.path') = ?)"); args.push(q.path); }
+    args.push(q.limit);
+    return this.db
+      .prepare<unknown[], { event_id: string; author_user_id: string; device_id: string; session_id: string | null; agent_label: string; asked: string | null; result: string | null; code_removed: number; files: string; branch: string | null; started_at: string; finished: number; at: string }>(
+        `SELECT event_id, author_user_id, device_id, session_id, agent_label, asked, result, code_removed, files, branch, started_at, finished, at FROM team_turns
+         ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY at DESC, rowid DESC LIMIT ?`,
+      )
+      .all(...args)
+      .map((r) => ({
+        eventId: r.event_id, authorUserId: r.author_user_id, deviceId: r.device_id, sessionId: r.session_id, agentLabel: r.agent_label, asked: r.asked, result: r.result,
+        codeRemoved: r.code_removed === 1, files: JSON.parse(r.files) as TurnRow['files'], branch: r.branch, startedAt: r.started_at, finished: r.finished === 1, at: r.at,
+      }));
+  }
 
   changes(q: { since?: string | undefined; until?: string | undefined; sessionId?: string | undefined; excludeSessionId?: string | undefined; authorUserId?: string | undefined; path?: string | undefined; pathPrefix?: string | undefined; limit: number }): ChangeRow[] {
     const where: string[] = [];

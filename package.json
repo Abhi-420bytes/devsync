@@ -13,6 +13,7 @@
     "check": "pnpm build:web && pnpm typecheck && pnpm lint && pnpm test",
     "devsync": "tsx apps/cli/src/main.ts",
     "cloud": "tsx services/cloud/src/main.ts",
+    "cloud:keys": "tsx services/cloud/scripts/keys.ts",
     "build:web": "pnpm --filter @devsync/web build",
     "test:pg": "DEVSYNC_TEST_DB=pg-socket vitest run",
     "test:perf": "vitest run -c vitest.perf.config.ts",

@@ -17,6 +17,11 @@ export interface OAuthProviderConfig {
 
 export interface CloudConfig {
   /**
+   * Behind exactly one trusted reverse proxy (Render, Fly, a load balancer): the client address is taken from the
+   * proxy's X-Forwarded-For, so per-address rate limits and the hashed audit IPs see real clients. Off by default.
+   */
+  trustProxy?: boolean;
+  /**
    * Several instances share this database (Phase 10): real-time notices go through PostgreSQL NOTIFY and rate limits
    * live in the database. Off: both stay in process (one instance).
    */

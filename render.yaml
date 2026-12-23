@@ -1,0 +1,33 @@
+# Render Blueprint for DevSync Cloud (docs/DEPLOY_RENDER_NEON.md). Render → New → Blueprint → pick this repository.
+# The database is Neon (free PostgreSQL); paste its connection string as DATABASE_URL.
+services:
+  - type: web
+    name: devsync-cloud
+    runtime: node
+    plan: free
+    # pnpm downloads Node 24 itself (use-node-version in .npmrc) and runs every script with it.
+    buildCommand: corepack enable && pnpm install --frozen-lockfile && pnpm build:web
+    startCommand: pnpm cloud
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: DEVSYNC_CLOUD_HOST
+        value: 0.0.0.0
+      - key: DEVSYNC_CLOUD_TRUST_PROXY
+        value: "1"
+      # Without SMTP, sign-up and invitation emails are written to the service's Logs tab.
+      - key: DEVSYNC_CLOUD_MAIL
+        value: console
+      # Set these yourself in the dashboard (they are secrets or depend on your service's name):
+      - key: DATABASE_URL # Neon connection string (direct, not "-pooler"), ending in ?sslmode=require
+        sync: false
+      - key: DEVSYNC_CLOUD_PUBLIC_URL # https://<your service>.onrender.com
+        sync: false
+      - key: DEVSYNC_CLOUD_JWT_PRIVATE_KEY # from: pnpm cloud:keys
+        sync: false
+      - key: DEVSYNC_CLOUD_JWT_PUBLIC_KEY # from: pnpm cloud:keys
+        sync: false
+      - key: DEVSYNC_CLOUD_IP_SALT # from: pnpm cloud:keys
+        sync: false

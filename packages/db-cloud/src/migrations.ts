@@ -778,6 +778,19 @@ GRANT SELECT, INSERT, UPDATE ON org_recovery_keys TO devsync_app;
 GRANT SELECT, INSERT ON project_recovery_grants TO devsync_app;
 `,
   },
+  {
+    // Hosted PostgreSQL (Neon, Supabase, RDS): the owner role can create devsync_app but, from PostgreSQL 16, isn't
+    // allowed to SET ROLE to it until it is granted membership. Granting it here makes every request's SET LOCAL ROLE
+    // work without a superuser step. Harmless where the grant already exists or isn't needed.
+    id: '0008_app_role_membership',
+    up: `
+DO $$ BEGIN
+  EXECUTE format('GRANT devsync_app TO %I', current_user);
+EXCEPTION WHEN others THEN
+  RAISE NOTICE 'could not grant devsync_app to %: %', current_user, SQLERRM;
+END $$;
+`,
+  },
 ];
 
 /** Apply pending migrations as the schema owner, each in its own transaction. Returns the ids applied. */

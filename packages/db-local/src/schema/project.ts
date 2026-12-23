@@ -471,4 +471,32 @@ CREATE TABLE sync_unshared (
 );
 `,
   },
+  {
+    // Phase 11: agent turns shared for handoff (prompt, files, the agent's summary), from every machine's agent.turn events.
+    id: '0006_turns',
+    up: `
+CREATE TABLE team_turns (
+  id                 TEXT PRIMARY KEY,
+  project_id         TEXT NOT NULL,
+  event_id           TEXT NOT NULL,
+  author_user_id     TEXT NOT NULL,
+  device_id          TEXT NOT NULL,
+  session_id         TEXT,
+  claude_session_id  TEXT NOT NULL,
+  agent_label        TEXT NOT NULL,
+  asked              TEXT,
+  result             TEXT,
+  code_removed       INTEGER NOT NULL,
+  files              TEXT NOT NULL,
+  branch             TEXT,
+  started_at         TEXT NOT NULL,
+  finished           INTEGER NOT NULL,
+  at                 TEXT NOT NULL
+);
+-- One row per turn: the record sent at the prompt is completed by the one sent when the turn ends.
+CREATE UNIQUE INDEX team_turns_turn ON team_turns(author_user_id, claude_session_id, started_at);
+CREATE INDEX team_turns_at ON team_turns(at);
+CREATE INDEX team_turns_author ON team_turns(author_user_id, at);
+`,
+  },
 ];

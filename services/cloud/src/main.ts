@@ -36,7 +36,8 @@ if (!jwtPrivate || !jwtPublic) throw new Error('JWT signing key missing');
 const ipHashSalt = env['DEVSYNC_CLOUD_IP_SALT'] ?? persisted('secrets', () => ({ ipHashSalt: randomBytes(32).toString('base64url') }))['ipHashSalt'] ?? '';
 if (!ipHashSalt) throw new Error('IP hash salt missing');
 
-const port = Number(env['DEVSYNC_CLOUD_PORT'] ?? 8787);
+// PORT is what hosts such as Render set.
+const port = Number(env['DEVSYNC_CLOUD_PORT'] ?? env['PORT'] ?? 8787);
 const publicUrl = (env['DEVSYNC_CLOUD_PUBLIC_URL'] ?? `http://localhost:${port}`).replace(/\/$/, '');
 const config: CloudConfig = {
   publicUrl,
@@ -47,6 +48,7 @@ const config: CloudConfig = {
   ttl: DEFAULT_TTL,
   rateLimits: DEFAULT_RATE_LIMITS,
   multiInstance: env['DEVSYNC_CLOUD_MULTI_INSTANCE'] === '1',
+  trustProxy: env['DEVSYNC_CLOUD_TRUST_PROXY'] === '1',
   ...(env['DEVSYNC_CLOUD_DEFAULT_LIMITS'] ? { defaultLimits: LimitsInput.parse(JSON.parse(env['DEVSYNC_CLOUD_DEFAULT_LIMITS'])) } : {}),
   ...(env['DEVSYNC_BILLING_WEBHOOK_URL'] ? { billing: { webhookUrl: env['DEVSYNC_BILLING_WEBHOOK_URL'], secret: env['DEVSYNC_BILLING_WEBHOOK_SECRET'] ?? '' } } : {}),
   ...(env['DEVSYNC_OPERATOR_TOKEN'] ? { operatorToken: env['DEVSYNC_OPERATOR_TOKEN'] } : {}),
