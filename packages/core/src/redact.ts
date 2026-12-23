@@ -57,21 +57,40 @@ export function redactString(input: string): string {
 
 const SENSITIVE_KEY = /^(?:password|passwd|secret|token|access_?token|refresh_?token|api_?key|authorization|cookie|private_?key|client_?secret)$/i;
 
-/** Deep copy with every string redacted and values under sensitive keys replaced. */
+/** Past this depth a log field is replaced by a marker: logs never need it, and it bounds the walk. */
+const MAX_DEPTH = 32;
+
+/**
+ * Deep copy with every string redacted and values under sensitive keys replaced. Objects that contain themselves
+ * (sockets, requests, some errors) become "[Circular]" instead of overflowing the stack and killing the process.
+ */
 export function redactDeep<T>(value: T): T {
-  return walk(value, undefined) as T;
+  return walk(value, undefined, new Set(), 0) as T;
 }
 
-function walk(value: unknown, key: string | undefined): unknown {
+function stringifySafe(value: unknown): string {
+  try {
+    return JSON.stringify(value) ?? String(value);
+  } catch {
+    return '[unserializable]';
+  }
+}
+
+function walk(value: unknown, key: string | undefined, path: Set<object>, depth: number): unknown {
   if (key !== undefined && SENSITIVE_KEY.test(key) && value !== null && value !== undefined && typeof value !== 'boolean') {
-    return marker(`field:${key.toLowerCase()}`, typeof value === 'string' ? value : JSON.stringify(value));
+    return marker(`field:${key.toLowerCase()}`, typeof value === 'string' ? value : stringifySafe(value));
   }
   if (typeof value === 'string') return redactString(value);
-  if (Array.isArray(value)) return value.map((v) => walk(v, undefined));
-  if (value !== null && typeof value === 'object') {
+  if (value === null || typeof value !== 'object') return value;
+  if (path.has(value)) return '[Circular]';
+  if (depth >= MAX_DEPTH) return '[Too deep]';
+  path.add(value);
+  try {
+    if (Array.isArray(value)) return value.map((v) => walk(v, undefined, path, depth + 1));
     const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value)) out[k] = walk(v, k);
+    for (const [k, v] of Object.entries(value)) out[k] = walk(v, k, path, depth + 1);
     return out;
+  } finally {
+    path.delete(value);
   }
-  return value;
 }

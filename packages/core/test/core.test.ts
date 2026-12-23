@@ -96,3 +96,39 @@ describe('logger', () => {
     expect(written).toContain('[REDACTED:');
   });
 });
+
+describe('redactDeep on objects that contain themselves', () => {
+  it('marks loops and very deep nesting instead of overflowing the stack, and still redacts', () => {
+    const a: Record<string, unknown> = { name: 'socket', token: 'x' };
+    a['self'] = a;
+    a['list'] = [a, { back: a }];
+    const out = redactDeep(a) as Record<string, unknown>;
+    expect(out['self']).toBe('[Circular]');
+    expect(out['list']).toEqual(['[Circular]', { back: '[Circular]' }]);
+    expect(out['token']).not.toBe('x');
+    // A sensitive key holding a loop is still replaced, not thrown on.
+    expect(() => redactDeep({ secret: a })).not.toThrow();
+    // The same object twice side by side is not a loop.
+    const shared = { v: 1 };
+    expect(redactDeep({ x: shared, y: shared })).toEqual({ x: { v: 1 }, y: { v: 1 } });
+    let deep: Record<string, unknown> = {};
+    const root = deep;
+    for (let i = 0; i < 10_000; i++) deep = (deep['n'] = {}) as Record<string, unknown>;
+    expect(JSON.stringify(redactDeep(root))).toContain('[Too deep]');
+  });
+});
+
+describe('logger and HTTP objects', () => {
+  it('logs a request as method and URL path (no query), a response as its status, and survives their loops', () => {
+    const lines: string[] = [];
+    const log = createLogger({ name: 't' }, new Writable({ write(chunk, _e, cb) { lines.push(String(chunk)); cb(); } }));
+    const socket: Record<string, unknown> = {};
+    socket['self'] = socket;
+    log.info({ req: { method: 'GET', url: '/v1/auth/oauth/github/callback?code=abc123&state=xyz', socket } }, 'incoming request');
+    log.info({ res: { statusCode: 302, socket } }, 'request completed');
+    const [a, b] = lines.map((l) => JSON.parse(l) as Record<string, unknown>);
+    expect(a?.['req']).toEqual({ method: 'GET', url: '/v1/auth/oauth/github/callback' });
+    expect(lines[0]).not.toContain('abc123');
+    expect(b?.['res']).toEqual({ statusCode: 302 });
+  });
+});
