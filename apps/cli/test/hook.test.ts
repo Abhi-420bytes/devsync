@@ -11,9 +11,12 @@ import { HOOK_SPECS } from '../src/init.js';
 
 const HOOK = join(import.meta.dirname, '..', 'src', 'hook.ts');
 const FIXTURES = join(import.meta.dirname, '..', '..', '..', 'tests', 'fixtures', 'hooks');
-const fixtures = readdirSync(FIXTURES)
-  .filter((f) => f.endsWith('.json'))
-  .map((f) => ({ file: f, payload: JSON.parse(readFileSync(join(FIXTURES, f), 'utf8')) as Record<string, unknown> }));
+/** Documented shapes, plus payloads recorded from real Claude Code 2.1.353 sessions (sanitized). */
+const fixtures = ['', 'real-2.1.353'].flatMap((sub) =>
+  readdirSync(join(FIXTURES, sub))
+    .filter((f) => f.endsWith('.json'))
+    .map((f) => ({ file: join(sub, f), payload: JSON.parse(readFileSync(join(FIXTURES, sub, f), 'utf8')) as Record<string, unknown> })),
+);
 
 /** Run the hook exactly as Claude Code does: a separate Node process, payload on stdin. */
 function runHook(arg: string, stdin: string, env: Record<string, string>): Promise<{ code: number | null; stdout: string; ms: number }> {

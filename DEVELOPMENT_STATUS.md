@@ -2,15 +2,15 @@
 
 _Last updated: 2026-12-23_
 
-## Current phase: 3 — Claude integration (code complete; real Claude Code run pending)
+## Current phase: 3 — Claude integration ✅ complete
 
 | Phase | Status |
 |---|---|
 | 0 Design ([docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)) | **Approved** 2026-12-23 |
 | 1 Foundation | **Complete** (commit aac8cd0) |
 | 2 Identity & security | **Complete** (commit 832542c) |
-| 3 Claude integration | **Code complete**, automated exit tests pass; check with real Claude Code sessions pending |
-| 4 Memory & Context Firewall | Not started |
+| 3 Claude integration | **Complete** (commit a6a33c6 + live-run fixes): exit tests pass, checked with real Claude Code sessions |
+| 4 Memory & Context Firewall | Next |
 | 5 Collaboration (incl. Work Updates core, §20) | Not started |
 | 6 VS Code extension | Not started |
 | 7 Web dashboard | Not started |
@@ -55,7 +55,7 @@ Registration has no web page yet (Phase 7). Use `curl -X POST localhost:8787/v1/
 Environment: `DEVSYNC_HOME` (daemon folder, default `~/.devsync`), `DEVSYNC_CLOUD_URL` (for `login`), `DEVSYNC_CLOUD_DATA` / `DEVSYNC_CLOUD_PORT` / `DEVSYNC_CLOUD_PUBLIC_URL` / `DEVSYNC_CLOUD_MAIL=console|file:<path>` / `DATABASE_URL` (cloud).
 
 ## Tests
-434 passing (`pnpm test`, 22 files). Phase 3 added: daemon Claude integration 17, MCP server 8, hook process and payload contracts 21, `init` 6, cloud-backed checks 2 (plus the removal test extended to hooks and MCP), activity store 3, firewall 5.
+443 passing (`pnpm test`, 22 files). Phase 3 added: daemon Claude integration 17, MCP server 8, hook process and payload contracts 21, `init` 6, cloud-backed checks 2 (plus the removal test extended to hooks and MCP), activity store 3, firewall 5.
 
 The master specification's test texts aren't in this repository, so test numbers are matched to the behaviour the design describes for them (**inferred**).
 
@@ -74,7 +74,11 @@ The master specification's test texts aren't in this repository, so test numbers
 
 Also run by hand in Phase 3: daemon + `devsync init` in a scratch repo; the hook commands it wrote, run through `/bin/sh` as Claude Code does, took 68–90 ms each and returned context in Claude Code's format; the stdio MCP server, launched as Claude Code would, connected in about 200 ms with clean stdout.
 
-**Still to do for the Phase 3 exit:** run Tests 1, 9 and 11 with real Claude Code sessions (needs permission to run `claude` with your account), and record real hook payloads to replace the documented-shape fixtures.
+**Checked with real Claude Code 2.1.353 (2026-12-23)**, in a scratch repo with its own DevSync home:
+1. Session 1 added `src/rateLimit.ts`, edited `src/login.ts` and committed. Every hook fired; both file changes (verified on disk) and the commit were recorded under `alice/claude-1`.
+2. Session 2 (fresh) was asked "who added login rate limiting?" and answered with Alice Chen, the date and both files with line counts, from context DevSync injected automatically (Test 1).
+3. Session 3, limited to DevSync's MCP tools: "no record" for an untouched file instead of a guess, Alice's work listed by name, and it identified itself as `alice/claude-3` among the active agents (Tests 9 and 11 MCP path).
+Cost of the three sessions: about $0.25. Found and fixed: `claude mcp add` argument order. Real payloads are kept in `tests/fixtures/hooks/real-2.1.353/`.
 
 ## Known security issues
 - The `devsync dev-identity` fixture still exists for offline development. It can't be used together with a cloud login, and should be removed or gated before release (Phase 9).

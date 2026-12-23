@@ -72,6 +72,12 @@ describe('devsync init', () => {
     expect(existsSync(join(repo, '.claude', 'settings.json'))).toBe(false);
   });
 
+  it('puts the server name before -e, which takes several values', () => {
+    const { bin, log } = fakeClaude();
+    runInit(repo, { claudeBin: bin, launch: { ...launch, devsyncHome: '/h' } });
+    expect(readFileSync(log, 'utf8')).toContain('|mcp add --scope local devsync -e DEVSYNC_HOME=/h -- ');
+  });
+
   it('without the claude binary it prints the command to run instead', () => {
     const r = runInit(repo, { claudeBin: join(base, 'missing'), launch: { ...launch, node: '/n' } });
     if (r.mcp === 'manual') expect(r.manualCommand).toBe('claude mcp add --scope local devsync -- /n /x/node_modules/tsx/dist/cli.mjs /x/apps/cli/src/main.ts mcp');

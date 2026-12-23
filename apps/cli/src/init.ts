@@ -152,8 +152,9 @@ export function findClaude(explicit?: string): string | null {
 
 export function mcpAddArgs(l: Launch): string[] {
   return [
-    'mcp', 'add', '--scope', 'local', ...(l.devsyncHome ? ['-e', `DEVSYNC_HOME=${l.devsyncHome}`] : []),
-    'devsync', '--', l.node, l.tsxCli, l.cliMain, 'mcp',
+    // The name comes before -e: `-e` takes several values and would swallow it (checked against Claude Code 2.1.353).
+    'mcp', 'add', '--scope', 'local', 'devsync', ...(l.devsyncHome ? ['-e', `DEVSYNC_HOME=${l.devsyncHome}`] : []),
+    '--', l.node, l.tsxCli, l.cliMain, 'mcp',
   ];
 }
 
@@ -184,6 +185,11 @@ export function runInit(repoRoot: string, opts: { remove?: boolean; claudeBin?: 
     // not registered yet
   }
   if (opts.remove) return { settingsFile, excludedFromGit, mcp: 'removed' };
-  execFileSync(claude, add, { cwd: repoRoot, stdio: 'ignore' });
+  try {
+    execFileSync(claude, add, { cwd: repoRoot, stdio: ['ignore', 'ignore', 'pipe'], encoding: 'utf8' });
+  } catch (err) {
+    const detail = (err as { stderr?: string }).stderr?.trim();
+    throw new Error(`claude mcp add failed${detail ? `: ${detail}` : ''}. Run it yourself: claude ${add.map(shQuote).join(' ')}`, { cause: err });
+  }
   return { settingsFile, excludedFromGit, mcp: 'registered' };
 }
