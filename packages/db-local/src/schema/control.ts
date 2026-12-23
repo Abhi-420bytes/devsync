@@ -61,4 +61,20 @@ DROP TABLE membership_cache;
 ALTER TABLE membership_cache_new RENAME TO membership_cache;
 `,
   },
+  {
+    // Names of a project's members, so every record shown to an agent can name its developer (§20.7).
+    id: '0003_member_directory',
+    up: `
+CREATE TABLE member_directory (
+  project_id    TEXT NOT NULL,
+  user_id       TEXT NOT NULL,
+  display_name  TEXT NOT NULL,
+  email         TEXT NOT NULL,
+  role          TEXT NOT NULL,
+  active        INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+  fetched_at    TEXT NOT NULL,
+  PRIMARY KEY (project_id, user_id)
+);
+`,
+  },
 ];

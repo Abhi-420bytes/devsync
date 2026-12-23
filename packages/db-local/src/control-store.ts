@@ -90,6 +90,7 @@ export class ControlStore {
   clearIdentity(): void {
     this.db.transaction(() => {
       this.db.prepare('DELETE FROM membership_cache').run();
+      this.db.prepare('DELETE FROM member_directory').run();
       this.db.prepare('DELETE FROM local_sessions').run();
       this.db.prepare('DELETE FROM local_identity').run();
     })();
@@ -167,4 +168,49 @@ export class ControlStore {
   listBindings(): ProjectBinding[] {
     return this.db.prepare<[], BindingRow>('SELECT * FROM project_bindings ORDER BY bound_at').all().map(toBinding);
   }
+
+  /**
+   * Replace a project's member list. People no longer in the list stay, marked inactive, so old records
+   * keep their author's name and show "(former member)" (§20.7).
+   */
+  replaceMembers(projectId: string, members: ReadonlyArray<{ userId: string; displayName: string; email: string; role: string }>): void {
+    const now = new Date().toISOString();
+    this.db.transaction(() => {
+      this.db.prepare('UPDATE member_directory SET active = 0 WHERE project_id = ?').run(projectId);
+      const up = this.db.prepare(
+        `INSERT INTO member_directory (project_id, user_id, display_name, email, role, active, fetched_at) VALUES (?, ?, ?, ?, ?, 1, ?)
+         ON CONFLICT (project_id, user_id) DO UPDATE SET display_name = excluded.display_name, email = excluded.email,
+           role = excluded.role, active = 1, fetched_at = excluded.fetched_at`,
+      );
+      for (const m of members) up.run(projectId, m.userId, m.displayName, m.email, m.role, now);
+    })();
+  }
+
+  /** Add or refresh one member without touching the others. */
+  upsertMember(projectId: string, m: { userId: string; displayName: string; email: string; role: string }): void {
+    this.db
+      .prepare(
+        `INSERT INTO member_directory (project_id, user_id, display_name, email, role, active, fetched_at) VALUES (?, ?, ?, ?, ?, 1, ?)
+         ON CONFLICT (project_id, user_id) DO UPDATE SET display_name = excluded.display_name, email = excluded.email,
+           role = excluded.role, active = 1, fetched_at = excluded.fetched_at`,
+      )
+      .run(projectId, m.userId, m.displayName, m.email, m.role, new Date().toISOString());
+  }
+
+  members(projectId: string): MemberEntry[] {
+    return this.db
+      .prepare<[string], { user_id: string; display_name: string; email: string; role: string; active: number }>(
+        'SELECT user_id, display_name, email, role, active FROM member_directory WHERE project_id = ? ORDER BY display_name',
+      )
+      .all(projectId)
+      .map((r) => ({ userId: r.user_id, displayName: r.display_name, email: r.email, role: r.role, active: r.active === 1 }));
+  }
+}
+
+export interface MemberEntry {
+  userId: string;
+  displayName: string;
+  email: string;
+  role: string;
+  active: boolean;
 }

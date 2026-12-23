@@ -4,19 +4,21 @@ import { authorize, type Action, type UserPrincipal } from '@devsync/authorizati
 import { DevSyncError, notFound, sha256Hex, uuidv7, type Logger } from '@devsync/core';
 import { generateAgreementKeyPair, generateSigningKeyPair, sign } from '@devsync/crypto';
 import {
-  ControlStore, EventStore, ProjectionRunner, fileChangesProjection, openProjectDb, queryFileChanges, type Db, type LocalIdentity,
+  ALL_PROJECTIONS, ActivityStore, ControlStore, EventStore, ProjectionRunner, openProjectDb, queryFileChanges, type Db, type LocalIdentity,
+  type MemberEntry, type ProjectBinding,
 } from '@devsync/db-local';
 import {
   AppendEventParams, BindProjectParams, CreateOrgParams, DevIdentityParams, FileHistoryParams, ListEventsParams, LoginStartParams, ProjectRef,
   RegisterProjectParams, isEventType, type ProjectRole, type ProjectSummary,
 } from '@devsync/shared-types';
 import type { z } from 'zod';
+import { ClaudeIntegration, within, type ProjectAccess } from './claude/integration.js';
 import { CloudClient, cloudFetch, validateCloudUrl } from './cloud-client.js';
 import { projectDbPath, type DaemonPaths } from './paths.js';
 import { repoFingerprint } from './repo.js';
 import { FileSecretStore, type SecretStore } from './secrets.js';
 
-export const DAEMON_VERSION = '0.2.0';
+export const DAEMON_VERSION = '0.3.0';
 
 /** Which permission a client needs to append each event type. Types not listed are system-only. */
 const APPEND_ACTION: Record<string, Action> = {
@@ -30,11 +32,17 @@ const DEV_MEMBERSHIP_EXPIRY = '9999-12-31T23:59:59.999Z';
 /** Offline grace: the last-known membership keeps working this long without reaching the cloud (§8.2). */
 const OFFLINE_GRACE_MS = 7 * 24 * 3600_000;
 export const MEMBERSHIP_REFRESH_MS = 60_000;
+const SWEEP_MS = 10 * 60_000;
 
 interface OpenProject {
   db: Db;
   events: EventStore;
   projections: ProjectionRunner;
+  activity: ActivityStore;
+}
+
+function openHandles(db: Db, deviceId: string): OpenProject {
+  return { db, events: new EventStore(db, deviceId), projections: new ProjectionRunner(db, ALL_PROJECTIONS), activity: new ActivityStore(db) };
 }
 
 interface PendingLogin {
@@ -66,8 +74,10 @@ function resolveRepo(raw: string): string {
  * All daemon behaviour, independent of the transport. Every project method resolves the caller's
  * identity, then authorizes against the membership cache. A project the caller can't read is "not found".
  */
-export class DaemonService {
+export class DaemonService implements ProjectAccess {
   private readonly control: ControlStore;
+  readonly claude: ClaudeIntegration;
+  private sweeper: NodeJS.Timeout | null = null;
   private readonly secrets: SecretStore;
   private readonly open = new Map<string, OpenProject>();
   private readonly startedAt = Date.now();
@@ -82,6 +92,7 @@ export class DaemonService {
   ) {
     this.control = ControlStore.open(paths.controlDb);
     this.secrets = opts.secrets ?? new FileSecretStore(paths.credentials);
+    this.claude = new ClaudeIntegration(this, log);
     const identity = this.control.getIdentity();
     const creds = this.secrets.load();
     if (identity?.kind === 'cloud' && creds && creds.userId === identity.userId) {
@@ -91,9 +102,26 @@ export class DaemonService {
       this.log.warn('cloud identity without credentials; signing out locally');
       this.control.clearIdentity();
     }
+    this.sweep();
+    this.sweeper = setInterval(() => this.sweep(), SWEEP_MS);
+    this.sweeper.unref();
+  }
+
+  private sweep(): void {
+    if (!this.control.getIdentity()) return;
+    this.claude.sweep(this.listProjectsSafe().map((p) => p.projectId));
+  }
+
+  private listProjectsSafe(): ProjectSummary[] {
+    try {
+      return this.listProjects();
+    } catch {
+      return [];
+    }
   }
 
   close(): void {
+    if (this.sweeper) clearInterval(this.sweeper);
     if (this.timer) clearInterval(this.timer);
     this.closeProjects();
     this.control.close();
@@ -134,6 +162,9 @@ export class DaemonService {
       proj.projections.catchUp();
       return queryFileChanges(proj.db, { path, limit });
     },
+    'hook.event': (p) => this.claude.handleHook(p),
+    'mcp.attach': (p) => this.claude.mcpAttach(p),
+    'mcp.call': (p) => this.claude.mcpCall(p),
     'project.verify': (p) => {
       const broken = this.project(parse(ProjectRef, p).projectId, 'project.read').events.verifyChain();
       return { intact: broken === null, broken };
@@ -168,6 +199,7 @@ export class DaemonService {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
     this.cloud = null;
+    this.claude.reset();
     this.closeProjects();
     this.secrets.clear();
     this.control.clearIdentity();
@@ -260,6 +292,16 @@ export class DaemonService {
         this.open.delete(id);
       }
     }
+    // Member names for every bound project, so records can name their developer (§20.7).
+    for (const b of this.control.listBindings()) {
+      if (!allowed.has(b.projectId)) continue;
+      try {
+        const members = await this.cloud.call<Array<{ userId: string; displayName: string; email: string; role: string }>>('GET', `/v1/projects/${b.projectId}/members`);
+        this.control.replaceMembers(b.projectId, members);
+      } catch (err) {
+        if (!(err instanceof DevSyncError && (err.code === 'unavailable' || err.code === 'not_found' || err.code === 'forbidden'))) throw err;
+      }
+    }
   }
 
   private availableProjects() {
@@ -294,7 +336,7 @@ export class DaemonService {
     if (!p) {
       const { identity } = this.principal();
       const db = openProjectDb(projectDbPath(this.paths, projectId), projectId);
-      p = { db, events: new EventStore(db, identity.deviceId), projections: new ProjectionRunner(db, [fileChangesProjection]) };
+      p = openHandles(db, identity.deviceId);
       this.open.set(projectId, p);
     }
     return p;
@@ -326,8 +368,9 @@ export class DaemonService {
       if (created) rmSync(dirname(file), { recursive: true, force: true });
       throw err;
     }
-    const proj = { db, events: new EventStore(db, identity.deviceId), projections: new ProjectionRunner(db, [fileChangesProjection]) };
+    const proj = openHandles(db, identity.deviceId);
     this.open.set(b.projectId, proj);
+    this.control.upsertMember(b.projectId, { userId: identity.userId, displayName: identity.displayName, email: identity.email, role: this.control.rolesFor(identity.userId).get(b.projectId) ?? 'OWNER' });
     return proj;
   }
 
@@ -390,6 +433,38 @@ export class DaemonService {
     this.project(projectId, 'project.read');
     const { principal } = this.principal();
     return this.summary(projectId, principal.projectRoles.get(projectId));
+  }
+
+  // ── ProjectAccess (used by the Claude integration, which authorizes each call itself) ──
+
+  identity(): LocalIdentity | null {
+    return this.control.getIdentity();
+  }
+
+  userPrincipal(): UserPrincipal | null {
+    const identity = this.control.getIdentity();
+    return identity ? { kind: 'user', userId: identity.userId, deviceId: identity.deviceId, projectRoles: this.control.rolesFor(identity.userId) } : null;
+  }
+
+  /** The bound project whose folder contains `path` (the innermost one if folders are nested). */
+  bindingForPath(path: string): ProjectBinding | null {
+    let best: ProjectBinding | null = null;
+    for (const b of this.control.listBindings()) {
+      if (within(b.repoRoot, path) && (!best || b.repoRoot.length > best.repoRoot.length)) best = b;
+    }
+    return best;
+  }
+
+  bindingForProject(projectId: string): ProjectBinding | null {
+    return this.control.getBinding(projectId);
+  }
+
+  openProject(projectId: string): OpenProject {
+    return this.handle(projectId);
+  }
+
+  members(projectId: string): MemberEntry[] {
+    return this.control.members(projectId);
   }
 
   private appendEvent(params: AppendEventParams) {

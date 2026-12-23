@@ -353,4 +353,23 @@ CREATE TABLE update_reads (
 );
 `,
   },
+  {
+    // Phase 3: Claude Code sessions (§12). Subagents link to their parent agent; sessions are found by Claude's session id or pid.
+    id: '0002_claude_sessions',
+    up: `
+ALTER TABLE agents ADD COLUMN parent_agent_id TEXT REFERENCES agents(id);
+ALTER TABLE agents ADD COLUMN claude_agent_id TEXT;
+CREATE UNIQUE INDEX agents_label ON agents(label);
+CREATE INDEX sessions_claude ON sessions(claude_session_id);
+CREATE INDEX sessions_status ON sessions(status, last_activity_at);
+CREATE INDEX local_prompts_session ON local_prompts(session_id, created_at);
+CREATE INDEX local_prompts_retention ON local_prompts(retained_until);
+CREATE INDEX turn_outcomes_session ON turn_outcomes(session_id, created_at);
+CREATE INDEX file_changes_session ON file_changes(session_id, at);
+CREATE INDEX file_changes_at ON file_changes(at);
+CREATE UNIQUE INDEX git_events_event ON git_events(event_id);
+ALTER TABLE test_runs ADD COLUMN event_id TEXT;
+CREATE UNIQUE INDEX test_runs_event ON test_runs(event_id);
+`,
+  },
 ];

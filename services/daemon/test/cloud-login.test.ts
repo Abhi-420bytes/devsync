@@ -48,6 +48,9 @@ let bob: Dev;
 let orgId: string;
 let projectId: string;
 let repoA: string;
+let bobClone: string;
+const hook = (d: Dev, event: string, input: Record<string, unknown>) =>
+  d.client.call<{ additionalContext?: string }>('hook.event', { event, input: { cwd: bobClone, ...input } });
 
 beforeAll(async () => {
   base = mkdtempSync(join(tmpdir(), 'dscl-'));
@@ -120,6 +123,7 @@ describe('a teammate joins and binds their own clone', () => {
     await expect(bob.client.call('project.bind', { projectId, repoRoot: other })).rejects.toMatchObject({ code: 'conflict' });
 
     const clone = join(base, 'bob-clone');
+    bobClone = clone;
     git('clone', '-q', repoA, clone);
     const bound = await bob.client.call<{ projectId: string; role: string; name: string }>('project.bind', { projectId, repoRoot: clone });
     expect(bound).toMatchObject({ projectId, role: 'DEVELOPER', name: 'API' });
@@ -127,11 +131,41 @@ describe('a teammate joins and binds their own clone', () => {
     expect(await bob.client.listEvents(projectId)).toHaveLength(1);
   });
 
-  it('removal from the project locks it on the next refresh', async () => {
+  it('Bob\'s Claude sessions know the team by name, from the cloud member list', async () => {
+    await bob.client.call('membership.refresh');
+    const start = await hook(bob, 'SessionStart', { session_id: 'bob-1' });
+    expect(start.additionalContext).toContain('You are bob/claude-1, working for Bob Rao (bob) (role DEVELOPER)');
+    const { token } = await bob.client.call<{ token: string }>('mcp.attach', { cwd: bobClone, claudeSessionId: 'bob-1' });
+    const overview = await bob.client.call<{ text: string }>('mcp.call', { token, tool: 'get_project_overview', args: {} });
+    expect(overview.text).toContain('- Alice Chen (alice) · OWNER');
+    expect(overview.text).toContain('- Bob Rao (bob) · DEVELOPER');
+  });
+
+  it('a VIEWER\'s Claude sessions get context, but nothing is recorded for them', async () => {
+    expect((await t.call('PATCH', `/v1/projects/${projectId}/members/${bob.user.id}`, { cookie: alice.user.cookie, body: { role: 'VIEWER' } })).status).toBe(200);
+    await bob.client.call('membership.refresh');
+    const before = (await bob.client.listEvents(projectId)).length;
+    const start = await hook(bob, 'SessionStart', { session_id: 'bob-2' });
+    expect(start.additionalContext).toContain('<devsync_reference');
+    await hook(bob, 'UserPromptSubmit', { session_id: 'bob-2', prompt: 'hello' });
+    await hook(bob, 'Stop', { session_id: 'bob-2', last_assistant_message: 'hi' });
+    expect(await bob.client.listEvents(projectId)).toHaveLength(before);
+    expect((await t.call('PATCH', `/v1/projects/${projectId}/members/${bob.user.id}`, { cookie: alice.user.cookie, body: { role: 'DEVELOPER' } })).status).toBe(200);
+    await bob.client.call('membership.refresh');
+  });
+
+  it('removal from the project locks it on the next refresh, including hooks and MCP (Test 11, MCP)', async () => {
+    const { token } = await bob.client.call<{ token: string }>('mcp.attach', { cwd: bobClone });
+    expect((await bob.client.call<{ text: string }>('mcp.call', { token, tool: 'get_active_agents', args: {} })).text).toContain('bob/claude-1');
     expect((await t.call('DELETE', `/v1/projects/${projectId}/members/${bob.user.id}`, { cookie: alice.user.cookie })).status).toBe(204);
     await bob.client.call('membership.refresh');
     await expect(bob.client.listEvents(projectId)).rejects.toMatchObject({ code: 'not_found' });
     expect(await bob.client.listProjects()).toEqual([]);
+    // An MCP server attached before the removal is refused on its next call, with the same answer as a stranger gets.
+    await expect(bob.client.call('mcp.call', { token, tool: 'get_active_agents', args: {} })).rejects.toMatchObject({ code: 'not_found' });
+    await expect(bob.client.call('mcp.attach', { cwd: bobClone })).rejects.toMatchObject({ code: 'not_found' });
+    expect(await hook(bob, 'SessionStart', { session_id: 'bob-3' })).toEqual({});
+    expect(await hook(bob, 'UserPromptSubmit', { session_id: 'bob-1', prompt: 'who changed what?' })).toEqual({});
   });
 
   it('Test 17 (inferred): a device revoked in the cloud is signed out and locked locally', async () => {

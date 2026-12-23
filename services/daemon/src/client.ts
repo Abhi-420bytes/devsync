@@ -43,6 +43,10 @@ export class DaemonClient {
     }
   }
 
+  get closed(): boolean {
+    return this.socket.destroyed;
+  }
+
   call<T = unknown>(method: string, params?: unknown): Promise<T> {
     const id = this.nextId++;
     return new Promise<T>((resolve, reject) => {

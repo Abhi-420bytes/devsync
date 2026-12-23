@@ -24,6 +24,39 @@ export const EVENT_SCHEMAS = {
     claude_session_id: z.string().min(1).max(200),
     reason: z.string().max(100).optional(),
   }),
+  'session.started@2': z.strictObject({
+    claude_session_id: z.string().min(1).max(200),
+    source: z.enum(['startup', 'resume', 'clear', 'compact', 'fork', 'implicit', 'unknown']),
+    agent_label: z.string().min(1).max(200),
+    branch: z.string().max(255).nullable(),
+    model: z.string().max(200).nullable(),
+  }),
+  'agent.subagent_started@1': z.strictObject({
+    claude_session_id: z.string().min(1).max(200),
+    agent_type: z.string().min(1).max(200),
+    agent_label: z.string().min(1).max(200),
+  }),
+  'agent.subagent_stopped@1': z.strictObject({
+    claude_session_id: z.string().min(1).max(200),
+    agent_label: z.string().min(1).max(200),
+  }),
+  /** A tool call that failed. Only the class of error is kept: error text can contain code or secrets. */
+  'tool.failed@1': z.strictObject({
+    tool_name: z.string().min(1).max(200),
+    error_class: z.enum(['interrupted', 'command_failed', 'error']),
+  }),
+  'git.committed@1': z.strictObject({
+    sha: z.string().regex(/^[0-9a-f]{40,64}$/),
+    parents: z.array(z.string().regex(/^[0-9a-f]{40,64}$/)).max(8),
+    branch: z.string().max(255).nullable(),
+  }),
+  /** A test command an agent ran. `command` is secret-redacted and capped; it is never executed by DevSync. */
+  'test.ran@1': z.strictObject({
+    command: z.string().min(1).max(300),
+    passed: z.boolean(),
+    commit_sha: z.string().regex(/^[0-9a-f]{40,64}$/).nullable(),
+    worktree_dirty: z.boolean(),
+  }),
   'file.changed@1': z.strictObject({
     path: RelPath,
     change_type: z.enum(['added', 'modified', 'deleted', 'renamed']),
@@ -52,6 +85,16 @@ export function isEventType(value: string): value is EventType {
 
 /** Upcasters turn version n into version n+1. Chains run until the latest version. */
 const UPCASTERS: Partial<Record<EventType, { to: EventType; up: (p: never) => unknown }>> = {
+  'session.started@1': {
+    to: 'session.started@2',
+    up: (p: EventPayload<'session.started@1'>): EventPayload<'session.started@2'> => ({
+      claude_session_id: p.claude_session_id,
+      source: 'unknown',
+      agent_label: 'claude',
+      branch: p.branch ?? null,
+      model: null,
+    }),
+  },
   'file.changed@1': {
     to: 'file.changed@2',
     up: (p: EventPayload<'file.changed@1'>): EventPayload<'file.changed@2'> => ({

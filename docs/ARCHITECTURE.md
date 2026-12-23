@@ -42,7 +42,7 @@ Core principles:
 2. **"The cloud relay must not have unrestricted access" vs "the cloud validates events".** The cloud validates **envelopes** (who sent it, which project, signature, sequence, size, event-type permission). Payloads are encrypted. Receivers decrypt them and run their own Context Firewall, as the addendum requires.
 3. **"Store conversation history" vs "don't share prompts".** Raw prompts and transcripts stay **local-only** with configurable retention and are never synced automatically. The system syncs only structured events and summaries that have passed redaction and classification. **One exception:** prompts the developer puts in a Work Update, reviews and publishes by clicking Update (§20). The transcript itself is never synced.
 4. **"Summaries".** No LLM API is called by DevSync by default (no API keys, no data egress). Summaries are **extractive** (files, commands, commits, tasks, outcomes) plus what the agent itself reports through `report_task_completed`. Those agent reports are labeled `UNVERIFIED`. Optional LLM summarization can come later behind a project setting.
-5. **Hook events that don't exist.** "File changes", "Task creation" and "Task completion" are not Claude Code hook events. The system derives them from `PostToolUse`, MCP task tools, and the fs and git watchers. Phase 3 begins by checking the full hook list (including `SubagentStart`) against the installed Claude Code version.
+5. **Hook events that didn't exist.** When the spec was written, "File changes", "Task creation" and "Task completion" were not Claude Code hook events, so DevSync derives them from `PostToolUse`, MCP task tools, and the fs and git watchers. Checked in Phase 3 against Claude Code 2.1.353: `TaskCreated`, `TaskCompleted`, `FileChanged`, `CwdChanged` and `PostCompact` now exist, and `Stop` carries `last_assistant_message`. Phase 3 uses the ten events in §12; the new ones are candidates for Phases 4–5 (§21.6).
 6. **Overlapping MCP tools.** The base spec and the addendum list about 40 tools, with duplicates such as `get_file_history` / `get_file_change_history`. Plan: implement one handler per capability, register the spec names (duplicates as aliases), and enable a **core set by default**. The project setting "MCP tool availability" controls the rest, because a large tool list costs agent context and hurts tool selection (risk R9).
 7. **Phase order.** In the spec, Phase 1 (local backend and project registration) comes before identity (Phase 2). To avoid "bypassing authorization for convenience" (Rule 21), Phase 1 already ships the `authorization` package and the principal model. Local project registration is gated by a dev identity fixture until Phase 2 swaps in real cloud identity.
 
@@ -105,7 +105,7 @@ TypeScript (strict), Node.js **24 LTS** (note: the Node 20.19 installed here rea
 
 | # | Risk | Impact | Mitigation |
 |---|---|---|---|
-| R1 | **MCP ↔ session correlation.** A stdio MCP server isn't told the Claude `session_id`; hooks are. | Activity attributed to the wrong agent | Correlate by `(parent PID of the MCP process == parent PID of hook process, cwd)` and register at SessionStart. Spike at the start of Phase 3; fallback: the agent calls `register_session` with a nonce injected by the SessionStart hook |
+| R1 | **MCP ↔ session correlation.** A stdio MCP server isn't told the Claude `session_id`; hooks are. | Activity attributed to the wrong agent | **Resolved in Phase 3 (§21.6):** Claude Code sets `CLAUDE_CODE_SESSION_ID` and `CLAUDE_PID` in its child processes. The MCP server sends them at attach; fallback is the session registered by SessionStart with the same Claude pid, then project-only attribution |
 | R2 | Hook semantics and availability vary by Claude Code version; slow hooks degrade the user experience | Missing events, laggy sessions | Version probe at `devsync init`; hooks post asynchronously, 300 ms budget, fail open; contract tests with recorded hook payloads |
 | R3 | Human vs AI attribution, especially changes made through the Bash tool | Wrong attribution | Snapshot `git status` and hashes on `PreToolUse(Bash)` and `PostToolUse(Bash)`; Write/Edit tools give exact paths; editor saves reported by the extension count as human; otherwise label `unknown`, never guess silently |
 | R4 | E2EE complicates key rotation, device loss and server-side features | Lost access, limited cloud dashboard | Per-device key wrapping, epoch rotation on member removal, printed recovery key per org owner; content views served locally (D1) |
@@ -432,14 +432,14 @@ Written by `devsync init` (or the extension) into **`.claude/settings.local.json
   "hooks": {
     "SessionStart":       [{ "hooks": [{ "type": "command", "command": "devsync hook session-start", "timeout": 5 }] }],
     "UserPromptSubmit":   [{ "hooks": [{ "type": "command", "command": "devsync hook user-prompt", "timeout": 5 }] }],
-    "PreToolUse":         [{ "matcher": "Bash", "hooks": [{ "type": "command", "command": "devsync hook pre-tool", "timeout": 3 }] }],
-    "PostToolUse":        [{ "matcher": "*", "hooks": [{ "type": "command", "command": "devsync hook post-tool", "timeout": 3 }] }],
-    "PostToolUseFailure": [{ "matcher": "*", "hooks": [{ "type": "command", "command": "devsync hook post-tool-failure", "timeout": 3 }] }],
+    "PreToolUse":         [{ "matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit", "hooks": [{ "type": "command", "command": "devsync hook pre-tool", "timeout": 3 }] }],
+    "PostToolUse":        [{ "matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit", "hooks": [{ "type": "command", "command": "devsync hook post-tool", "timeout": 5 }] }],
+    "PostToolUseFailure": [{ "matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit", "hooks": [{ "type": "command", "command": "devsync hook post-tool-failure", "timeout": 5 }] }],
     "Stop":               [{ "hooks": [{ "type": "command", "command": "devsync hook stop", "timeout": 5 }] }],
     "SubagentStart":      [{ "hooks": [{ "type": "command", "command": "devsync hook subagent-start", "timeout": 3 }] }],
     "SubagentStop":       [{ "hooks": [{ "type": "command", "command": "devsync hook subagent-stop", "timeout": 3 }] }],
     "PreCompact":         [{ "hooks": [{ "type": "command", "command": "devsync hook pre-compact", "timeout": 5 }] }],
-    "SessionEnd":         [{ "hooks": [{ "type": "command", "command": "devsync hook session-end", "timeout": 5 }] }]
+    "SessionEnd":         [{ "hooks": [{ "type": "command", "command": "devsync hook session-end", "timeout": 2 }] }]
   }
 }
 ```
@@ -447,7 +447,7 @@ Written by `devsync init` (or the extension) into **`.claude/settings.local.json
 |---|---|---|
 | SessionStart | Register agent and session (`session_id`, `ppid`, cwd, branch, worktree, machine); resolve project; membership check | `additionalContext`: compact overview package (overview, active agents, approved decisions, warnings) |
 | UserPromptSubmit | Store prompt **locally only** (retention setting); derive task signals | `additionalContext`: task-relevant package, only when relevance clears the threshold and it differs from what was already sent; plus any team Work Update not yet delivered to this session (once, §20.4) |
-| PreToolUse(Bash) | Snapshot `git status --porcelain` and hashes of dirty files | none |
+| PreToolUse(Bash, file tools) | Bash: snapshot `git status --porcelain` and hashes of dirty files. File tools: hash the target file | none |
 | PostToolUse | Write/Edit/MultiEdit/NotebookEdit → verify on disk (hash) → `file.changed`; Bash → diff snapshot, detect `git commit` / test commands → `git.*`, `test.run`; MCP tool calls are recorded by the daemon directly | none (lock/conflict warnings can be returned as additional context) |
 | PostToolUseFailure | `tool.failed` (error class only, redacted) | none |
 | Stop | Extractive turn summary; store the turn's final assistant message (redacted, local only) as `turn_outcomes` for the Update draft (§20.2); status → idle | none |
@@ -782,3 +782,18 @@ The local schema relies on CHECK constraints, FTS5 virtual tables, append-only a
 - **Cookie CSRF.** Every cookie-authenticated request other than GET must carry `Origin` equal to the cloud's own origin. Bearer-token requests don't need it.
 - **Deferred to Phase 8:** `project_key_epochs`, `project_key_grants`, `sync_events`, `sync_devices`, `sync_checkpoints`.
 - **Not yet exercised by tests:** the node-postgres (`DATABASE_URL`) path. All tests run on PGlite (Postgres compiled to WASM, the same SQL engine). A CI job against real PostgreSQL is part of Phase 9.
+
+### 21.6 Claude integration (Phase 3)
+- **Hook list checked** against Claude Code 2.1.353 (§1.2 #5). Injected context uses `hookSpecificOutput.additionalContext` (SessionStart, UserPromptSubmit and PostToolUse honour it), well under the 10,000-character cap.
+- **Session correlation (R1), measured.** Every child of Claude Code gets `CLAUDE_CODE_SESSION_ID` (equal to the hook `session_id` and the transcript name) and `CLAUDE_PID`. Hooks forward both. The MCP server attaches with them, plus its parent pid; the daemon matches by session id, then by Claude pid, then falls back to the project alone (records are then attributed to the developer, not a specific agent). Spawned shells are `/bin/sh -c` or `/bin/zsh -c` children of Claude.
+- **Hook process.** `devsync init` writes `<node> <repo>/apps/cli/src/hook.ts <event>`. The hook uses Node built-ins only, so Node 24 runs the TypeScript file directly; measured end-to-end time is 70–90 ms per hook. It keeps only the fields DevSync uses (tool outputs, file contents and edit strings never leave the hook process), waits for the daemon within a budget (300 ms default; 1 s for SessionStart and for PreToolUse, whose snapshot must finish before the shell command runs; 0.8 s for UserPromptSubmit and PostToolUse, which may return context), then exits 0 whatever happened. `DEVSYNC_HOOK_RECORD=<dir>` saves raw payloads for contract fixtures (off by default).
+- **Narrower matchers than §12 first said.** PostToolUse runs only for Bash and the file-writing tools, so Read, Grep and MCP calls cost nothing. MCP tool calls are recorded by the daemon itself.
+- **On-disk verification.** A file tool's change is recorded only if the file's hash on disk changed between PreToolUse and PostToolUse; line counts come from the two versions on disk. A shell command's changes are the files whose content differs between the PreToolUse snapshot and now, including files the command itself committed; new commits become `git.committed@1`. Test commands (a fixed pattern list) become `test.ran@1`: passed on PostToolUse, failed on PostToolUseFailure. Tool failures keep only an error class (`tool.failed@1`), never the error text.
+- **New events:** `session.started@2` (upcast from @1), `agent.subagent_started@1`, `agent.subagent_stopped@1`, `tool.failed@1`, `git.committed@1`, `test.ran@1`. Projections `git_events` and `test_runs` were added.
+- **Agents and sessions are daemon bookkeeping, not projections.** Rows in `agents`/`sessions` change on every turn (status), so they are written directly; the event log carries start, end and subagent events for sync. Labels are `<handle>/claude-<n>`, subagents `<parent>/<type>-<n>`. A session silent for 6 hours is marked `disconnected`.
+- **Prompts and final messages** are stored redacted in `local_prompts` / `turn_outcomes` (local only, 30-day retention until project settings are synced), purged every 10 minutes.
+- **Member names.** `control.db` gets `member_directory`, refreshed from `GET /v1/projects/:id/members` with the membership cache. Former members stay with `active = 0`, so their records show "(former member)".
+- **Viewers.** A VIEWER's sessions get the SessionStart package, but nothing is recorded for them (recording needs `memory.write`).
+- **MCP server.** `services/mcp-server` (stdio, `@modelcontextprotocol/sdk` 1.32.3). Phase 3 registers the tools that have data behind them: `get_project_overview`, `get_active_agents`, `get_recent_project_changes`, `get_file_history` (+ alias `get_file_change_history`), `ask_team_history`, `check_conflicts`. Task, message, decision, lock and Update tools are added with their features (Phases 4–5). Every call is re-authorized against the current membership cache; a removed member gets the same "not found" as a stranger. `devsync init` registers it with `claude mcp add --scope local`, or prints the command if `claude` isn't on the PATH.
+- **Until Work Updates exist (Phase 5),** `ask_team_history` and the UserPromptSubmit history package answer from file changes, commits and test runs, which name the developer and agent. A question with no matching record gets an explicit "DevSync has no record" line.
+

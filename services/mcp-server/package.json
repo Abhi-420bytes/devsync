@@ -1,0 +1,14 @@
+{
+  "name": "@devsync/mcp-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "dependencies": {
+    "@devsync/core": "workspace:*",
+    "@devsync/daemon": "workspace:*",
+    "@devsync/shared-types": "workspace:*",
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "zod": "^4.6.7"
+  }
+}

@@ -111,6 +111,44 @@ export const fileChangesProjection: Projection = {
   },
 };
 
+/** `git.committed` events → git_events. */
+export const gitEventsProjection: Projection = {
+  name: 'git_events',
+  version: 1,
+  types: ['git.committed@1'],
+  reset: (db) => {
+    db.prepare('DELETE FROM git_events').run();
+  },
+  apply: (db, e) => {
+    const p = e.payload as EventPayload<'git.committed@1'>;
+    db.prepare(
+      `INSERT INTO git_events (id, project_id, event_id, kind, sha, branch, parent_shas, at) VALUES (?, ?, ?, 'commit', ?, ?, ?, ?)
+       ON CONFLICT (event_id) DO NOTHING`,
+    ).run(uuidv7(), e.projectId, e.eventId, p.sha, p.branch, JSON.stringify(p.parents), e.createdAt);
+  },
+};
+
+/** `test.ran` events → test_runs. */
+export const testRunsProjection: Projection = {
+  name: 'test_runs',
+  version: 1,
+  types: ['test.ran@1'],
+  reset: (db) => {
+    db.prepare('DELETE FROM test_runs').run();
+  },
+  apply: (db, e) => {
+    const p = e.payload as EventPayload<'test.ran@1'>;
+    db.prepare(
+      `INSERT INTO test_runs (id, project_id, event_id, session_id, command, exit_code, passed, commit_sha, worktree_dirty_hash, started_at, finished_at, source)
+       VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?) ON CONFLICT (event_id) DO NOTHING`,
+    ).run(uuidv7(), e.projectId, e.eventId, e.sessionId, p.command, p.passed ? 1 : 0, p.commit_sha, p.worktree_dirty ? 'dirty' : null,
+      e.createdAt, e.createdAt, e.source);
+  },
+};
+
+/** Every projection the daemon runs, in order. */
+export const ALL_PROJECTIONS: readonly Projection[] = [fileChangesProjection, gitEventsProjection, testRunsProjection];
+
 export interface FileChangeRow {
   eventId: string;
   path: string;

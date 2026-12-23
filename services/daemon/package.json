@@ -4,7 +4,9 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./client": "./src/client.ts",
+    "./paths": "./src/paths.ts"
   },
   "dependencies": {
     "@devsync/authorization": "workspace:*",
@@ -12,7 +14,8 @@
     "@devsync/db-local": "workspace:*",
     "@devsync/shared-types": "workspace:*",
     "zod": "^4.6.7",
-    "@devsync/crypto": "workspace:*"
+    "@devsync/crypto": "workspace:*",
+    "@devsync/context-firewall": "workspace:*"
   },
   "devDependencies": {
     "@devsync/cloud": "workspace:*",

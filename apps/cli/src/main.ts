@@ -1,4 +1,5 @@
-import { resolve } from 'node:path';
+import { realpathSync } from 'node:fs';
+import { resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
 import { isDevSyncError } from '@devsync/core';
 import { DaemonClient, resolvePaths, startDaemon } from '@devsync/daemon';
@@ -18,6 +19,10 @@ const USAGE = `devsync <command>
   sync                                       refresh memberships from the cloud now
   events list --project <id> [--after <n>] [--limit <n>]
   verify --project <id>                      check the project's event hash chain
+  init [--repo <dir>] [--remove] [--claude-bin <path>]
+                                             connect Claude Code in this project to DevSync (hooks + MCP, local only)
+  hook <event>                               Claude Code hook entry point (used by the hooks init writes)
+  mcp                                        DevSync MCP server over stdio (used by Claude Code)
 
   --json                                     print raw JSON`;
 
@@ -33,6 +38,8 @@ const { values, positionals } = parseArgs({
     device: { type: 'string' },
     project: { type: 'string' },
     after: { type: 'string' },
+    remove: { type: 'boolean', default: false },
+    'claude-bin': { type: 'string' },
     limit: { type: 'string' },
     json: { type: 'boolean', default: false },
     help: { type: 'boolean', short: 'h', default: false },
@@ -173,6 +180,43 @@ async function main(): Promise<void> {
         return;
       }
       break;
+    }
+    case 'init': {
+      const repoRoot = realpathSync(resolve(values.repo ?? process.cwd()));
+      const projects = await withClient((c) => c.listProjects());
+      const project = projects.find((p) => repoRoot === p.repoRoot || repoRoot.startsWith(`${p.repoRoot}${sep}`));
+      if (!project) throw new UsageError(`${repoRoot} is not inside a DevSync project on this machine (see devsync project register / bind)`);
+      const { runInit } = await import('./init.js');
+      const r = runInit(project.repoRoot, { remove: values.remove, claudeBin: values['claude-bin'] });
+      print(r, () =>
+        [
+          `${values.remove ? 'removed DevSync hooks from' : 'wrote DevSync hooks to'} ${r.settingsFile}`,
+          r.excludedFromGit ? 'added .claude/settings.local.json to .git/info/exclude' : '',
+          r.mcp === 'registered' ? 'registered the devsync MCP server (local scope)' : r.mcp === 'removed' ? 'removed the devsync MCP server' : '',
+          r.manualCommand ? `claude was not found; run this in ${project.repoRoot}:\n    ${r.manualCommand}` : '',
+          values.remove ? '' : 'Restart Claude Code sessions in this project to pick up the hooks.',
+        ].filter(Boolean).join('\n'),
+      );
+      return;
+    }
+    case 'hook': {
+      const { runHook } = await import('./hook.js');
+      const out = await runHook(sub).catch(() => '');
+      if (out) process.stdout.write(`${out}\n`);
+      process.exit(0);
+      return;
+    }
+    case 'mcp': {
+      const { runMcpServer } = await import('@devsync/mcp-server');
+      const pid = Number(process.env['CLAUDE_PID']);
+      await runMcpServer({
+        socketPath: resolvePaths().socketPath,
+        cwd: process.env['CLAUDE_PROJECT_DIR'] ?? process.cwd(),
+        claudeSessionId: process.env['CLAUDE_CODE_SESSION_ID'],
+        claudePid: Number.isInteger(pid) && pid > 0 ? pid : undefined,
+        ppid: process.ppid,
+      });
+      return;
     }
     case 'verify': {
       const r = await withClient((c) => c.call<{ intact: boolean; broken: unknown }>('project.verify', { projectId: need('project') }));

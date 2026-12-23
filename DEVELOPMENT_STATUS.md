@@ -2,14 +2,14 @@
 
 _Last updated: 2026-12-23_
 
-## Current phase: 2 — Identity & security ✅ complete
+## Current phase: 3 — Claude integration (code complete; real Claude Code run pending)
 
 | Phase | Status |
 |---|---|
 | 0 Design ([docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)) | **Approved** 2026-12-23 |
 | 1 Foundation | **Complete** (commit aac8cd0) |
-| 2 Identity & security | **Complete**: all exit criteria met |
-| 3 Claude integration | Next |
+| 2 Identity & security | **Complete** (commit 832542c) |
+| 3 Claude integration | **Code complete**, automated exit tests pass; check with real Claude Code sessions pending |
 | 4 Memory & Context Firewall | Not started |
 | 5 Collaboration (incl. Work Updates core, §20) | Not started |
 | 6 VS Code extension | Not started |
@@ -31,7 +31,10 @@ _Last updated: 2026-12-23_
 | `packages/db-cloud` | PostgreSQL schema (identity, tenancy, audit) with composite FKs, row-level security on every tenant table, immutability triggers; PGlite and node-postgres drivers |
 | `services/cloud` | Fastify API: register, verify, login, logout, password reset, sessions, device flow, refresh rotation with reuse detection, device revocation, orgs, projects, members, settings, invitations, audit; minimal HTML pages for the email and device flows |
 | `services/daemon` (Phase 2) | `devsync login` through the device flow, credentials in a 0600 file, membership cache synced every 60 s, project register/bind against the cloud, sign-out on revocation |
-| `apps/cli` | `devsync daemon | status | login | logout | sync | org list/create | project register/available/bind/list | events list | verify | dev-identity` |
+| `packages/context-firewall` | Phase 3 part: sanitizing agent text (control/bidi characters, envelope and role-marker spoofing, secrets), the constant `<devsync_reference>` envelope with a size budget, developer naming (§20.7) |
+| `services/daemon` (Phase 3) | Claude integration: hook ingestion, agent/session registry, on-disk verification of file changes, shell-change snapshots, commits and test runs, local prompts and turn outcomes, SessionStart and question-time context, overlap warnings, MCP gateway with per-call authorization, member directory |
+| `services/mcp-server` | stdio MCP server: `get_project_overview`, `get_active_agents`, `get_recent_project_changes`, `get_file_history` (+alias), `ask_team_history`, `check_conflicts`; reconnects after a daemon restart |
+| `apps/cli` | `devsync daemon | status | login | logout | sync | org list/create | project register/available/bind/list | events list | verify | dev-identity | init | hook | mcp` |
 
 ## How to run
 ```sh
@@ -44,24 +47,34 @@ pnpm devsync login              # shows a code; approve it at http://localhost:8
 pnpm devsync org create --name "Acme" --slug acme
 pnpm devsync project register --name "Acme API" --org <org id> --repo /path/to/repo
 ```
+Connect Claude Code to a bound project (writes `.claude/settings.local.json`, registers the MCP server at local scope; `--remove` undoes it):
+```sh
+pnpm devsync init --repo /path/to/repo [--claude-bin /path/to/claude]
+```
 Registration has no web page yet (Phase 7). Use `curl -X POST localhost:8787/v1/auth/register -H 'content-type: application/json' -d '{"email":…,"password":…,"displayName":…}'`.
 Environment: `DEVSYNC_HOME` (daemon folder, default `~/.devsync`), `DEVSYNC_CLOUD_URL` (for `login`), `DEVSYNC_CLOUD_DATA` / `DEVSYNC_CLOUD_PORT` / `DEVSYNC_CLOUD_PUBLIC_URL` / `DEVSYNC_CLOUD_MAIL=console|file:<path>` / `DATABASE_URL` (cloud).
 
 ## Tests
-370 passing (`pnpm test`): authorization 146, cloud conformance 80, core 20, daemon 16, cloud auth 13, cloud devices 11, cloud tenancy 11, layering 11, db-local 17, daemon↔cloud 10, cloud RLS 9, auth 8, invitations 7, shared-types 7, crypto 4.
+434 passing (`pnpm test`, 22 files). Phase 3 added: daemon Claude integration 17, MCP server 8, hook process and payload contracts 21, `init` 6, cloud-backed checks 2 (plus the removal test extended to hooks and MCP), activity store 3, firewall 5.
 
-Phase 2 exit criteria. The master specification's test texts aren't in this repository, so test numbers are matched to the behaviour the design describes for them (**inferred**):
+The master specification's test texts aren't in this repository, so test numbers are matched to the behaviour the design describes for them (**inferred**).
+
 | Test | What is checked | Where |
 |---|---|---|
+| 1 | Two agents in one project: the second session is told who else is working and what they changed, by name; a question about past work gets the records naming the developer; overlap warning on the same file | `services/daemon/test/claude.test.ts`, `services/mcp-server/test/mcp.test.ts` |
+| 9 | Hook tracking and attribution: edits verified on disk (no record when the file didn't change), shell changes by snapshot diff incl. committed files, commits, test runs, subagent attribution, prompts and outcomes kept local and redacted | `claude.test.ts` |
+| 11 (MCP) | Outside a project every tool answers "not a project you have access to"; a removed member's attached MCP server and hooks are refused on the next call; forged tokens refused; no tool accepts a project id | `mcp.test.ts`, `services/daemon/test/cloud-login.test.ts` |
+| Contracts | Hook payload fixtures (documented shapes, Claude Code 2.1.353): filtered payloads match the daemon schemas and never carry file contents, diffs, output or error text; hook exits 0 and fast with no daemon, bad input or a silent daemon | `apps/cli/test/hook.test.ts`, `tests/fixtures/hooks/` |
 | 11 (API) | Every `/v1` route: no credentials, revoked device, forged token or forged cookie → 401 | `services/cloud/test/conformance.test.ts` |
 | 12 | Invitation single use, concurrent accepts (exactly one wins), expired/revoked/replaced links, decline | `invitations.test.ts` |
 | 13 | A forwarded link fails with the same generic error as a fake token; the inviter sees `email_mismatch` | `invitations.test.ts` |
 | 15 | Cross-tenant: outsiders get the identical 404 for A's resources, random IDs and non-UUIDs; nothing of A's appears in any response; RLS blocks raw SQL | `conformance.test.ts`, `packages/db-cloud/test/rls.test.ts` |
 | 16 | Role enforcement: VIEWER/DEVELOPER can't manage, ADMIN can't create/demote/remove OWNER, last-owner protection, audit trail | `tenancy.test.ts` |
 | 17 (API) | Revoked device: access token refused on the next request, refresh refused, daemon signs out and locks projects | `devices.test.ts`, `services/daemon/test/cloud-login.test.ts` |
-| Conformance | Fails if any registered `/v1` route has no case | `conformance.test.ts` |
 
-Also run by hand: cloud + daemon + CLI as real processes (register → verify → `devsync login` → approve → org → project → logout revokes the device).
+Also run by hand in Phase 3: daemon + `devsync init` in a scratch repo; the hook commands it wrote, run through `/bin/sh` as Claude Code does, took 68–90 ms each and returned context in Claude Code's format; the stdio MCP server, launched as Claude Code would, connected in about 200 ms with clean stdout.
+
+**Still to do for the Phase 3 exit:** run Tests 1, 9 and 11 with real Claude Code sessions (needs permission to run `claude` with your account), and record real hook payloads to replace the documented-shape fixtures.
 
 ## Known security issues
 - The `devsync dev-identity` fixture still exists for offline development. It can't be used together with a cloud login, and should be removed or gated before release (Phase 9).
@@ -69,6 +82,8 @@ Also run by hand: cloud + daemon + CLI as real processes (register → verify �
 - Device credentials sit in a 0600 file, not yet the OS keychain (Phase 9).
 - Rate limits are in memory, so they reset when the cloud restarts and aren't shared between instances (fine for a single instance; Postgres-backed in Phase 10).
 - The node-postgres path is untested; tests use PGlite (see §21.5).
+- Hook payload recording (`DEVSYNC_HOOK_RECORD`) writes raw payloads, which can contain code; it is off unless set, for making test fixtures only.
+- Prompt retention uses the 30-day default until project settings sync to the daemon.
 - Out of scope by design (§16): malware running as the same OS user.
 
 ## Decisions
@@ -78,9 +93,11 @@ D1–D6 taken as recommended in [§19](docs/ARCHITECTURE.md). D7 decided: prompt
 - 2026-12-23: Added **Work Updates** ([§20](docs/ARCHITECTURE.md)): the developer clicks Update, reviews a draft of their prompts and what changed (no code), and publishes it to the team's agents.
 - 2026-12-23: [§20.7](docs/ARCHITECTURE.md): developer 2's Claude answers questions about developer 1's work from DevSync records, always naming the developer and date (`ask_team_history`).
 - 2026-12-23: Implementation notes [§21](docs/ARCHITECTURE.md): AEAD construction, hand-written SQL migrations for SQLite, schema additions, runtime details.
+- 2026-12-23: Phase 3 notes [§21.6](docs/ARCHITECTURE.md): hook list re-checked (new events exist), session correlation through `CLAUDE_CODE_SESSION_ID`/`CLAUDE_PID`, hook budgets, narrower matchers, on-disk verification rules, six new event types, which MCP tools ship now.
 - 2026-12-23: Phase 2 notes [§21.5](docs/ARCHITECTURE.md): login needs a verified email, device key proof, how RLS allows memberships, invitation failure reasons, membership cache and offline grace, repository fingerprint, temporary cloud pages.
 
 ## Environment notes
 - System Node is 20.19.2 (end-of-life). The project pins **Node 24.24.0** through `.npmrc` (`use-node-version`); pnpm downloads it into its own folder and uses it for all scripts here.
-- pnpm 9.15.4. Git on `main`: Phase 1 committed (aac8cd0); Phase 2 not yet committed.
+- pnpm 9.15.4. Git on `main`: Phase 1 (aac8cd0) and Phase 2 (832542c) committed; Phase 3 not yet committed.
+- Claude Code 2.1.353 is installed as the VS Code extension's bundled binary; `claude` is not on the PATH, so `devsync init` prints the MCP command unless given `--claude-bin`.
 - No native PostgreSQL on this machine; the cloud runs on PGlite by default (data in `~/.devsync-cloud`).
