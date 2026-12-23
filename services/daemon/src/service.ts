@@ -1,19 +1,21 @@
-import { existsSync, mkdirSync, realpathSync, rmSync, statSync } from 'node:fs';
-import { dirname, isAbsolute } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, join } from 'node:path';
 import { authorize, type Action, type UserPrincipal } from '@devsync/authorization';
 import { DevSyncError, notFound, sha256Hex, uuidv7, type Logger } from '@devsync/core';
 import { generateAgreementKeyPair, generateSigningKeyPair, sign } from '@devsync/crypto';
 import {
-  ALL_PROJECTIONS, ActivityStore, ControlStore, EventStore, ProjectionRunner, openProjectDb, queryFileChanges, type Db, type LocalIdentity,
+  ALL_PROJECTIONS, ActivityStore, ControlStore, EventStore, KnowledgeStore, ProjectionRunner, openProjectDb, queryFileChanges, type Db, type LocalIdentity,
   type MemberEntry, type ProjectBinding,
 } from '@devsync/db-local';
 import {
   AppendEventParams, BindProjectParams, CreateOrgParams, DevIdentityParams, FileHistoryParams, ListEventsParams, LoginStartParams, ProjectRef,
-  RegisterProjectParams, isEventType, type ProjectRole, type ProjectSummary,
+  RegisterProjectParams, isEventType, ProjectSettings, type ProjectRole, type ProjectSummary,
 } from '@devsync/shared-types';
-import type { z } from 'zod';
+import { z } from 'zod';
 import { ClaudeIntegration, within, type ProjectAccess } from './claude/integration.js';
 import { CloudClient, cloudFetch, validateCloudUrl } from './cloud-client.js';
+import { knowledgeProjection } from './knowledge/projection.js';
+import { KnowledgeService } from './knowledge/service.js';
 import { projectDbPath, type DaemonPaths } from './paths.js';
 import { repoFingerprint } from './repo.js';
 import { FileSecretStore, type SecretStore } from './secrets.js';
@@ -39,11 +41,26 @@ interface OpenProject {
   events: EventStore;
   projections: ProjectionRunner;
   activity: ActivityStore;
+  knowledge: KnowledgeStore;
 }
 
 function openHandles(db: Db, deviceId: string): OpenProject {
-  return { db, events: new EventStore(db, deviceId), projections: new ProjectionRunner(db, ALL_PROJECTIONS), activity: new ActivityStore(db) };
+  return {
+    db, events: new EventStore(db, deviceId), projections: new ProjectionRunner(db, [...ALL_PROJECTIONS, knowledgeProjection]),
+    activity: new ActivityStore(db), knowledge: new KnowledgeStore(db),
+  };
 }
+
+const ProjectId = z.strictObject({ projectId: z.uuid() });
+const SettingsUpdate = z.strictObject({
+  projectId: z.uuid(),
+  verificationCommands: z.array(z.string().trim().min(1).max(500)).max(50).optional(),
+  developersCanApprove: z.boolean().optional(),
+  mcpOptInTools: z.array(z.string().min(1).max(100)).max(100).optional(),
+  promptRetentionDays: z.int().min(0).max(365).optional(),
+});
+const DecideParams = z.strictObject({ projectId: z.uuid(), ref: z.string().min(4).max(64), verdict: z.enum(['approved', 'rejected']) });
+const DecisionListParams = z.strictObject({ projectId: z.uuid(), status: z.enum(['proposed', 'approved', 'rejected', 'superseded']).optional() });
 
 interface PendingLogin {
   cloudUrl: string;
@@ -77,6 +94,7 @@ function resolveRepo(raw: string): string {
 export class DaemonService implements ProjectAccess {
   private readonly control: ControlStore;
   readonly claude: ClaudeIntegration;
+  readonly knowledge: KnowledgeService;
   private sweeper: NodeJS.Timeout | null = null;
   private readonly secrets: SecretStore;
   private readonly open = new Map<string, OpenProject>();
@@ -92,6 +110,10 @@ export class DaemonService implements ProjectAccess {
   ) {
     this.control = ControlStore.open(paths.controlDb);
     this.secrets = opts.secrets ?? new FileSecretStore(paths.credentials);
+    this.knowledge = new KnowledgeService({
+      openProject: (id) => this.handle(id), binding: (id) => this.control.getBinding(id), settings: (id) => this.settings(id),
+      signingKey: () => this.signingKey(), log,
+    });
     this.claude = new ClaudeIntegration(this, log);
     const identity = this.control.getIdentity();
     const creds = this.secrets.load();
@@ -165,6 +187,38 @@ export class DaemonService implements ProjectAccess {
     'hook.event': (p) => this.claude.handleHook(p),
     'mcp.attach': (p) => this.claude.mcpAttach(p),
     'mcp.call': (p) => this.claude.mcpCall(p),
+    'mcp.tools': (p) => this.claude.mcpTools(p),
+    'settings.get': (p) => {
+      const { projectId } = parse(ProjectId, p);
+      this.project(projectId, 'project.read');
+      return this.control.settings(projectId);
+    },
+    'settings.update': (p) => this.updateSettings(parse(SettingsUpdate, p)),
+    'facts.refresh': async (p) => {
+      const { projectId } = parse(ProjectId, p);
+      this.project(projectId, 'project.read');
+      const { identity } = this.principal();
+      return this.knowledge.refreshFacts(projectId, identity.userId, { force: true });
+    },
+    'facts.list': (p) => {
+      const { projectId } = parse(ProjectId, p);
+      return this.project(projectId, 'memory.read').knowledge.list({ category: 'project', kind: 'fact', includeStale: true, limit: 200 });
+    },
+    'decision.list': (p) => {
+      const { projectId, status } = parse(DecisionListParams, p);
+      this.project(projectId, 'project.read');
+      return this.knowledge.listDecisions(projectId, status);
+    },
+    'decision.decide': (p) => {
+      const { projectId, ref, verdict } = parse(DecideParams, p);
+      this.project(projectId, 'project.read');
+      const { identity, principal } = this.principal();
+      return this.knowledge.decide(projectId, { ...principal, deviceId: identity.deviceId }, ref, verdict);
+    },
+    'tasks.list': (p) => {
+      const { projectId } = parse(ProjectId, p);
+      return this.project(projectId, 'project.read').knowledge.tasks({ limit: 200 });
+    },
     'project.verify': (p) => {
       const broken = this.project(parse(ProjectRef, p).projectId, 'project.read').events.verifyChain();
       return { intact: broken === null, broken };
@@ -298,6 +352,8 @@ export class DaemonService implements ProjectAccess {
       try {
         const members = await this.cloud.call<Array<{ userId: string; displayName: string; email: string; role: string }>>('GET', `/v1/projects/${b.projectId}/members`);
         this.control.replaceMembers(b.projectId, members);
+        const st = await this.cloud.call<{ settings: unknown; version: number }>('GET', `/v1/projects/${b.projectId}/settings`);
+        this.control.saveSettings(b.projectId, ProjectSettings.parse(st.settings), st.version);
       } catch (err) {
         if (!(err instanceof DevSyncError && (err.code === 'unavailable' || err.code === 'not_found' || err.code === 'forbidden'))) throw err;
       }
@@ -337,6 +393,7 @@ export class DaemonService implements ProjectAccess {
       const { identity } = this.principal();
       const db = openProjectDb(projectDbPath(this.paths, projectId), projectId);
       p = openHandles(db, identity.deviceId);
+      this.trustOwnKey(p, identity);
       this.open.set(projectId, p);
     }
     return p;
@@ -369,6 +426,7 @@ export class DaemonService implements ProjectAccess {
       throw err;
     }
     const proj = openHandles(db, identity.deviceId);
+    this.trustOwnKey(proj, identity);
     this.open.set(b.projectId, proj);
     this.control.upsertMember(b.projectId, { userId: identity.userId, displayName: identity.displayName, email: identity.email, role: this.control.rolesFor(identity.userId).get(b.projectId) ?? 'OWNER' });
     return proj;
@@ -433,6 +491,53 @@ export class DaemonService implements ProjectAccess {
     this.project(projectId, 'project.read');
     const { principal } = this.principal();
     return this.summary(projectId, principal.projectRoles.get(projectId));
+  }
+
+  // ── Settings and keys ─────────────────────────────────────────────────────────────────
+
+  settings(projectId: string): ProjectSettings {
+    return this.control.settings(projectId).settings;
+  }
+
+  /** OWNER/ADMIN only. Under cloud identity the cloud is the source of truth (optimistic version check). */
+  private async updateSettings(params: z.infer<typeof SettingsUpdate>) {
+    const { projectId, ...patch } = params;
+    this.project(projectId, 'settings.update');
+    if (this.cloud) {
+      const cur = await this.cloud.call<{ settings: unknown; version: number }>('GET', `/v1/projects/${projectId}/settings`);
+      const next = ProjectSettings.parse({ ...ProjectSettings.parse(cur.settings), ...patch });
+      const r = await this.cloud.call<{ version: number }>('PUT', `/v1/projects/${projectId}/settings`, { settings: next, version: Math.max(cur.version, 1) });
+      this.control.saveSettings(projectId, next, r.version);
+      return { settings: next, version: r.version };
+    }
+    const cur = this.control.settings(projectId);
+    const next = ProjectSettings.parse({ ...cur.settings, ...patch });
+    this.control.saveSettings(projectId, next, cur.version + 1);
+    return { settings: next, version: cur.version + 1 };
+  }
+
+  /** This device's Ed25519 key: the one registered with the cloud at login, or a local key under a dev identity. */
+  signingKey(): { publicKey: string; privateKey: Buffer } | null {
+    const identity = this.control.getIdentity();
+    if (!identity) return null;
+    if (identity.kind === 'cloud') {
+      const c = this.secrets.load();
+      return c ? { publicKey: c.signPublicKey, privateKey: Buffer.from(c.signPrivateKey, 'base64') } : null;
+    }
+    const file = join(this.paths.home, 'dev-signing-key.json');
+    if (existsSync(file)) {
+      const k = JSON.parse(readFileSync(file, 'utf8')) as { deviceId: string; publicKey: string; privateKey: string };
+      if (k.deviceId === identity.deviceId) return { publicKey: k.publicKey, privateKey: Buffer.from(k.privateKey, 'base64') };
+    }
+    const k = generateSigningKeyPair();
+    writeFileSync(file, JSON.stringify({ deviceId: identity.deviceId, publicKey: k.publicKey, privateKey: k.privateKey.toString('base64') }), { mode: 0o600 });
+    return k;
+  }
+
+  /** Approvals signed on this device are trusted in this project's database (§11.1 invariant 3). */
+  private trustOwnKey(p: OpenProject, identity: LocalIdentity): void {
+    const key = this.signingKey();
+    if (key) p.knowledge.trustDeviceKey({ deviceId: identity.deviceId, userId: identity.userId, publicKey: key.publicKey });
   }
 
   // ── ProjectAccess (used by the Claude integration, which authorizes each call itself) ──

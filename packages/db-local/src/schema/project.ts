@@ -372,4 +372,31 @@ ALTER TABLE test_runs ADD COLUMN event_id TEXT;
 CREATE UNIQUE INDEX test_runs_event ON test_runs(event_id);
 `,
   },
+  {
+    // Phase 4: knowledge (§11). Memories keep the detector's flags, related files and evidence; tasks keep the claim.
+    id: '0003_knowledge',
+    up: `
+ALTER TABLE memories ADD COLUMN flags TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(flags));
+ALTER TABLE memories ADD COLUMN related_files TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(related_files));
+ALTER TABLE memories ADD COLUMN entity_ref TEXT;
+ALTER TABLE memories ADD COLUMN evidence_commit TEXT;
+CREATE INDEX memories_subject ON memories(subject_key, superseded_by);
+CREATE INDEX memories_current ON memories(superseded_by, category, trust_level);
+ALTER TABLE tasks ADD COLUMN claim_summary TEXT;
+ALTER TABLE tasks ADD COLUMN verify_command TEXT;
+ALTER TABLE tasks ADD COLUMN author_agent_id TEXT;
+ALTER TABLE tasks ADD COLUMN session_id TEXT;
+ALTER TABLE tasks ADD COLUMN created_at TEXT;
+ALTER TABLE tasks ADD COLUMN updated_at TEXT;
+ALTER TABLE tasks ADD COLUMN status_note TEXT;
+-- Device signing keys this machine trusts for signed approvals: its own, and (Phase 8) teammates' from the cloud registry.
+CREATE TABLE trusted_device_keys (
+  device_id   TEXT PRIMARY KEY,
+  project_id  TEXT NOT NULL,
+  user_id     TEXT NOT NULL,
+  public_key  TEXT NOT NULL,
+  added_at    TEXT NOT NULL
+);
+`,
+  },
 ];

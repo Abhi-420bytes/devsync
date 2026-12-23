@@ -15,7 +15,8 @@
     "@devsync/shared-types": "workspace:*",
     "zod": "^4.6.7",
     "@devsync/crypto": "workspace:*",
-    "@devsync/context-firewall": "workspace:*"
+    "@devsync/context-firewall": "workspace:*",
+    "@devsync/memory-engine": "workspace:*"
   },
   "devDependencies": {
     "@devsync/cloud": "workspace:*",

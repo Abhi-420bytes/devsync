@@ -106,7 +106,7 @@ export function lineDelta(before: string | null, after: string | null): { added:
 
 // ── git ─────────────────────────────────────────────────────────────────────────────────
 
-function git(repoRoot: string, args: string[], encoding: 'utf8' | 'buffer' = 'utf8'): Promise<string | Buffer | null> {
+export function git(repoRoot: string, args: string[], encoding: 'utf8' | 'buffer' = 'utf8'): Promise<string | Buffer | null> {
   return new Promise((done) => {
     execFile(
       'git', ['-C', repoRoot, '-c', 'core.quotepath=off', ...args],

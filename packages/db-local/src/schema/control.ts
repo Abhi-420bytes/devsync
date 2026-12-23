@@ -77,4 +77,16 @@ CREATE TABLE member_directory (
 );
 `,
   },
+  {
+    // Project settings as last fetched from the cloud (or set locally under a dev identity).
+    id: '0004_project_settings',
+    up: `
+CREATE TABLE project_settings (
+  project_id  TEXT PRIMARY KEY,
+  settings    TEXT NOT NULL CHECK (json_valid(settings)),
+  version     INTEGER NOT NULL,
+  fetched_at  TEXT NOT NULL
+);
+`,
+  },
 ];

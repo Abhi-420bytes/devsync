@@ -59,6 +59,7 @@ export interface CommitRow {
 }
 
 export interface TestRow {
+  eventId: string;
   command: string;
   passed: boolean;
   commitSha: string | null;
@@ -301,14 +302,14 @@ export class ActivityStore {
     if (q.sessionId) { where.push('t.session_id = ?'); args.push(q.sessionId); }
     args.push(q.limit);
     return this.db
-      .prepare<unknown[], { command: string; passed: number | null; commit_sha: string | null; worktree_dirty_hash: string | null; author_user_id: string; label: string | null; session_id: string | null; finished_at: string }>(
-        `SELECT t.command, t.passed, t.commit_sha, t.worktree_dirty_hash, e.author_user_id, a.label, t.session_id, t.finished_at FROM test_runs t
+      .prepare<unknown[], { event_id: string; command: string; passed: number | null; commit_sha: string | null; worktree_dirty_hash: string | null; author_user_id: string; label: string | null; session_id: string | null; finished_at: string }>(
+        `SELECT t.event_id, t.command, t.passed, t.commit_sha, t.worktree_dirty_hash, e.author_user_id, a.label, t.session_id, t.finished_at FROM test_runs t
          JOIN events e ON e.event_id = t.event_id LEFT JOIN agents a ON a.id = e.agent_id
          ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY t.finished_at DESC, t.rowid DESC LIMIT ?`,
       )
       .all(...args)
       .map((r) => ({
-        command: r.command, passed: r.passed === 1, commitSha: r.commit_sha, dirty: r.worktree_dirty_hash !== null, authorUserId: r.author_user_id,
+        eventId: r.event_id, command: r.command, passed: r.passed === 1, commitSha: r.commit_sha, dirty: r.worktree_dirty_hash !== null, authorUserId: r.author_user_id,
         agentLabel: r.label, sessionId: r.session_id, at: r.finished_at,
       }));
   }

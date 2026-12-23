@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createLogger } from '@devsync/core';
 import { DaemonClient, startDaemon, type RunningDaemon } from '@devsync/daemon';
 import { createMcpServer, type McpOptions } from '@devsync/mcp-server';
-import { MCP_TOOLS } from '@devsync/shared-types';
+import { enabledMcpTools } from '@devsync/shared-types';
 
 const silent = createLogger({ name: 'test', level: 'silent' });
 const GIT_ENV = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' };
@@ -69,7 +69,8 @@ describe('MCP server (Phase 3 core tools)', () => {
   it('lists the core tools and the spec alias, with DevSync\'s fixed instructions', async () => {
     const client = await connectMcp();
     const tools = (await client.listTools()).tools.map((t) => t.name).sort();
-    expect(tools).toEqual([...Object.keys(MCP_TOOLS), 'get_file_change_history'].sort());
+    expect(tools).toEqual([...enabledMcpTools([]), 'get_file_change_history'].sort());
+    expect(tools).not.toContain('record_decision');
     expect(client.getInstructions()).toContain('call ask_team_history before answering');
     const ask = (await client.listTools()).tools.find((t) => t.name === 'ask_team_history');
     expect(ask?.inputSchema.properties).toHaveProperty('question');
@@ -130,8 +131,13 @@ describe('MCP server (Phase 3 core tools)', () => {
     const outside = mkdtempSync(join(tmpdir(), 'dsm-out-'));
     closers.push(() => rmSync(outside, { recursive: true, force: true }));
     const client = await connectMcp({ cwd: outside });
-    for (const name of Object.keys(MCP_TOOLS)) {
-      const args = name === 'get_file_history' ? { path: 'src/login.ts' } : name === 'ask_team_history' ? { question: 'who?' } : {};
+    const ARGS: Record<string, Record<string, unknown>> = {
+      get_file_history: { path: 'src/login.ts' }, ask_team_history: { question: 'who?' }, get_relevant_context: { task: 'x' },
+      search_project_memory: { query: 'x' }, report_task_started: { title: 'x' }, update_task_status: { task_ref: 'T-0001', status: 'blocked' },
+      report_task_completed: { task_ref: 'T-0001', summary: 'x' },
+    };
+    for (const name of enabledMcpTools([])) {
+      const args = ARGS[name] ?? {};
       const r = await client.callTool({ name, arguments: args });
       expect(r.isError, name).toBe(true);
       expect(text(r), name).toContain('not a DevSync project you have access to');

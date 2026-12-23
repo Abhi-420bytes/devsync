@@ -91,6 +91,7 @@ function activeAgentLines(activity: ActivityStore, names: Names, sessions: Sessi
 }
 
 export interface ViewContext {
+  projectId: string;
   projectName: string;
   activity: ActivityStore;
   names: Names;
@@ -104,7 +105,11 @@ export interface ViewContext {
 const since = (now: Date, ms: number) => new Date(now.getTime() - ms).toISOString();
 
 /** SessionStart package (§12): who you are, who else is working, recent teammate changes, and this session so far after a resume or compaction. */
-export function sessionStartPackage(v: ViewContext, source: string): string {
+/**
+ * `knowledge` holds the memory sections (Verified facts, Approved decisions, Active tasks, Unverified claims,
+ * Warnings), placed in the §11.4 order around the activity sections.
+ */
+export function sessionStartPackage(v: ViewContext, source: string, knowledge: Section[] = []): string {
   const now = v.now ?? new Date();
   const s = v.session;
   const sections: Section[] = [];
@@ -115,13 +120,24 @@ export function sessionStartPackage(v: ViewContext, source: string): string {
       '- DevSync records file changes, commits and test runs from every teammate\'s agents in this project. For questions about a teammate\'s work, use the DevSync MCP tool ask_team_history.',
     ],
   });
+  const k = (title: string) => knowledge.find((x) => x.title === title);
+  for (const t of ['Verified facts', 'Approved decisions']) {
+    const sec = k(t);
+    if (sec) sections.push(sec);
+  }
   const others = v.activity.liveSessions(LIVE_MS, now).filter((x) => x.id !== s?.id && x.agentLabel !== s?.agentLabel);
   sections.push({ title: 'Active work by other agents', lines: activeAgentLines(v.activity, v.names, others.slice(0, 8)) });
+  const tasks = k('Active tasks');
+  if (tasks) sections.push(tasks);
   const recent = collapse(v.activity.changes({ since: since(now, RECENT_MS), excludeSessionId: s?.id, limit: 60 })).slice(0, 15);
   sections.push({ title: 'Relevant recent changes', lines: recent.map((c) => changeLine(c, v.names)) });
   const commits = v.activity.commits({ since: since(now, RECENT_MS), limit: 10 }).filter((c) => c.sessionId !== s?.id);
   const tests = v.activity.tests({ since: since(now, RECENT_MS), limit: 10 }).filter((t) => t.sessionId !== s?.id);
   sections.push({ title: 'Recent commits and test runs', lines: [...commits.slice(0, 5).map((c) => commitLine(c, v.names)), ...tests.slice(0, 5).map((t) => testLine(t, v.names))] });
+  for (const t of ['Unverified claims', 'Warnings']) {
+    const sec = k(t);
+    if (sec) sections.push(sec);
+  }
   if (s && source !== 'startup') {
     const mine = collapse(v.activity.changes({ sessionId: s.id, limit: 100 })).slice(0, 20);
     const myCommits = v.activity.commits({ sessionId: s.id, limit: 5 });

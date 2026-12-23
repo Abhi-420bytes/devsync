@@ -1,5 +1,5 @@
 import { DevSyncError, uuidv7 } from '@devsync/core';
-import type { ProjectRole } from '@devsync/shared-types';
+import { ProjectSettings, type ProjectRole } from '@devsync/shared-types';
 import { CONTROL_MIGRATIONS } from './schema/control.js';
 import { migrate, openSqlite, type Db } from './sqlite.js';
 
@@ -91,6 +91,7 @@ export class ControlStore {
     this.db.transaction(() => {
       this.db.prepare('DELETE FROM membership_cache').run();
       this.db.prepare('DELETE FROM member_directory').run();
+      this.db.prepare('DELETE FROM project_settings').run();
       this.db.prepare('DELETE FROM local_sessions').run();
       this.db.prepare('DELETE FROM local_identity').run();
     })();
@@ -204,6 +205,22 @@ export class ControlStore {
       )
       .all(projectId)
       .map((r) => ({ userId: r.user_id, displayName: r.display_name, email: r.email, role: r.role, active: r.active === 1 }));
+  }
+
+  /** The project's settings, with defaults for anything never set. */
+  settings(projectId: string): { settings: ProjectSettings; version: number } {
+    const r = this.db.prepare<[string], { settings: string; version: number }>('SELECT settings, version FROM project_settings WHERE project_id = ?').get(projectId);
+    const parsed = ProjectSettings.safeParse(r ? JSON.parse(r.settings) : {});
+    return { settings: parsed.success ? parsed.data : ProjectSettings.parse({}), version: r?.version ?? 0 };
+  }
+
+  saveSettings(projectId: string, settings: ProjectSettings, version: number): void {
+    this.db
+      .prepare(
+        `INSERT INTO project_settings (project_id, settings, version, fetched_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT (project_id) DO UPDATE SET settings = excluded.settings, version = excluded.version, fetched_at = excluded.fetched_at`,
+      )
+      .run(projectId, JSON.stringify(settings), version, new Date().toISOString());
   }
 }
 

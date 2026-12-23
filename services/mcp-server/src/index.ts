@@ -3,9 +3,9 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import { isDevSyncError } from '@devsync/core';
 import { DaemonClient } from '@devsync/daemon/client';
-import { MCP_INSTRUCTIONS, MCP_TOOLS, MCP_TOOL_ALIASES, type McpToolName } from '@devsync/shared-types';
+import { MCP_INSTRUCTIONS, MCP_TOOLS, MCP_TOOL_ALIASES, isMcpToolName, type McpToolName } from '@devsync/shared-types';
 
-export const MCP_SERVER_VERSION = '0.3.0';
+export const MCP_SERVER_VERSION = '0.4.0';
 
 export interface McpOptions {
   socketPath: string;
@@ -61,6 +61,13 @@ class DaemonLink {
     }
   }
 
+  /** The tools this project has enabled: the defaults plus its opt-ins (§10). */
+  async tools(): Promise<McpToolName[]> {
+    const { client, token } = await this.attach();
+    const r = await client.call<{ tools: string[] }>('mcp.tools', { token });
+    return r.tools.filter(isMcpToolName);
+  }
+
   close(): void {
     this.client?.close();
   }
@@ -76,15 +83,21 @@ function errorText(err: unknown): string {
   return 'DevSync: internal error';
 }
 
-/** Build the MCP server with the Phase 3 core tools. Each tool is a thin forward to the daemon. */
-export function createMcpServer(opts: McpOptions): { server: McpServer; close: () => void } {
+/**
+ * Build the MCP server. Tools on by default are registered at once; `syncTools` adds the project's opt-in tools
+ * once the daemon answers. Each tool is a thin forward to the daemon, which also refuses tools that are off.
+ */
+export function createMcpServer(opts: McpOptions): { server: McpServer; close: () => void; syncTools: () => Promise<McpToolName[]> } {
   const link = new DaemonLink(opts);
   const server = new McpServer({ name: 'devsync', version: MCP_SERVER_VERSION }, { instructions: MCP_INSTRUCTIONS });
+  const registered = new Set<string>();
   const register = (name: string, tool: McpToolName) => {
+    if (registered.has(name)) return;
+    registered.add(name);
     const def = MCP_TOOLS[tool];
     server.registerTool(
       name,
-      { description: def.description, inputSchema: def.input, annotations: { readOnlyHint: true, openWorldHint: false } },
+      { description: def.description, inputSchema: def.input, annotations: { readOnlyHint: def.readOnly, openWorldHint: false } },
       async (args: Record<string, unknown>): Promise<ToolResult> => {
         try {
           return { content: [{ type: 'text', text: await link.call(tool, args) }] };
@@ -94,14 +107,24 @@ export function createMcpServer(opts: McpOptions): { server: McpServer; close: (
       },
     );
   };
-  for (const name of Object.keys(MCP_TOOLS) as McpToolName[]) register(name, name);
-  for (const [alias, target] of Object.entries(MCP_TOOL_ALIASES)) register(alias, target);
-  return { server, close: () => link.close() };
+  const enable = (tools: readonly McpToolName[]) => {
+    for (const name of tools) register(name, name);
+    for (const [alias, target] of Object.entries(MCP_TOOL_ALIASES)) if (tools.includes(target)) register(alias, target);
+  };
+  enable((Object.keys(MCP_TOOLS) as McpToolName[]).filter((n) => MCP_TOOLS[n].default));
+  const syncTools = async () => {
+    const tools = await link.tools();
+    enable(tools);
+    return tools;
+  };
+  return { server, close: () => link.close(), syncTools };
 }
 
 /** Run over stdio (`devsync mcp`). Nothing else may write to stdout. */
 export async function runMcpServer(opts: McpOptions, transport: Transport = new StdioServerTransport()): Promise<void> {
-  const { server, close } = createMcpServer(opts);
+  const { server, close, syncTools } = createMcpServer(opts);
   transport.onclose = close;
   await server.connect(transport);
+  // Best effort: outside a project, or with the daemon down, the default tools stay and explain the problem.
+  syncTools().catch(() => undefined);
 }

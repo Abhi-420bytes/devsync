@@ -14,6 +14,7 @@ const RelPath = z
   });
 const Sha256 = z.string().regex(/^[0-9a-f]{64}$/);
 
+
 export const EVENT_SCHEMAS = {
   'project.registered@1': z.strictObject({ name: z.string().min(1).max(100) }),
   'session.started@1': z.strictObject({
@@ -56,6 +57,64 @@ export const EVENT_SCHEMAS = {
     passed: z.boolean(),
     commit_sha: z.string().regex(/^[0-9a-f]{40,64}$/).nullable(),
     worktree_dirty: z.boolean(),
+  }),
+  // ── Phase 4: knowledge (§11) ─────────────────────────────────────────
+  /** Emitted only by DevSync's verifier, with the commit and file hash it checked. */
+  'fact.verified@1': z.strictObject({
+    subject_key: z.string().min(1).max(300),
+    kind: z.string().min(1).max(80),
+    title: z.string().min(1).max(200),
+    body: z.string().max(1000),
+    path: RelPath,
+    commit: z.string().regex(/^[0-9a-f]{40,64}$/),
+    blob_sha256: Sha256,
+  }),
+  'fact.invalidated@1': z.strictObject({
+    subject_key: z.string().min(1).max(300),
+    reason: z.enum(['removed', 'changed', 'commit_missing']),
+    commit: z.string().regex(/^[0-9a-f]{40,64}$/).nullable(),
+  }),
+  'task.started@1': z.strictObject({
+    task_id: z.uuid(),
+    title: z.string().min(1).max(200),
+    description: z.string().max(2000).nullable(),
+    files: z.array(RelPath).max(50),
+  }),
+  'task.status_changed@1': z.strictObject({
+    task_id: z.uuid(),
+    status: z.enum(['in_progress', 'blocked', 'cancelled']),
+    note: z.string().max(1000).nullable(),
+  }),
+  /** An agent's claim that a task is done. Always UNVERIFIED (or UNTRUSTED if flagged), whatever it says. */
+  'task.claimed_done@1': z.strictObject({
+    task_id: z.uuid(),
+    summary: z.string().min(1).max(2000),
+    verify_command: z.string().max(500).nullable(),
+  }),
+  /** Emitted only by DevSync: the evidence for or against a claim. */
+  'task.verification@1': z.strictObject({
+    task_id: z.uuid(),
+    passed: z.boolean(),
+    /** devsync_run: DevSync ran an allow-listed command. observed_failure: a failing test run was recorded after the task started. */
+    method: z.enum(['devsync_run', 'observed_failure']),
+    command: z.string().min(1).max(500),
+    commit: z.string().regex(/^[0-9a-f]{40,64}$/).nullable(),
+    worktree_dirty: z.boolean(),
+    evidence_event_id: z.uuid().nullable(),
+  }),
+  'decision.proposed@1': z.strictObject({
+    decision_id: z.uuid(),
+    title: z.string().min(1).max(200),
+    description: z.string().min(1).max(4000),
+    reason: z.string().max(2000).nullable(),
+    related_files: z.array(RelPath).max(50),
+  }),
+  /** A person's approval or rejection, signed with their device key. Agents can never produce this. */
+  'decision.decided@1': z.strictObject({
+    decision_id: z.uuid(),
+    verdict: z.enum(['approved', 'rejected']),
+    signer_public_key: z.string().min(40).max(60),
+    signature: z.string().min(80).max(100),
   }),
   'file.changed@1': z.strictObject({
     path: RelPath,

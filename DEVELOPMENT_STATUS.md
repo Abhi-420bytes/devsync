@@ -2,7 +2,7 @@
 
 _Last updated: 2026-12-23_
 
-## Current phase: 3 — Claude integration ✅ complete
+## Current phase: 4 — Memory & Context Firewall ✅ complete (not yet committed)
 
 | Phase | Status |
 |---|---|
@@ -10,8 +10,8 @@ _Last updated: 2026-12-23_
 | 1 Foundation | **Complete** (commit aac8cd0) |
 | 2 Identity & security | **Complete** (commit 832542c) |
 | 3 Claude integration | **Complete** (commit a6a33c6 + live-run fixes): exit tests pass, checked with real Claude Code sessions |
-| 4 Memory & Context Firewall | Next |
-| 5 Collaboration (incl. Work Updates core, §20) | Not started |
+| 4 Memory & Context Firewall | **Complete** (uncommitted): exit tests pass, trust invariants property-tested |
+| 5 Collaboration (incl. Work Updates core, §20) | Next |
 | 6 VS Code extension | Not started |
 | 7 Web dashboard | Not started |
 | 8 Team synchronization | Not started |
@@ -33,8 +33,11 @@ _Last updated: 2026-12-23_
 | `services/daemon` (Phase 2) | `devsync login` through the device flow, credentials in a 0600 file, membership cache synced every 60 s, project register/bind against the cloud, sign-out on revocation |
 | `packages/context-firewall` | Phase 3 part: sanitizing agent text (control/bidi characters, envelope and role-marker spoofing, secrets), the constant `<devsync_reference>` envelope with a size budget, developer naming (§20.7) |
 | `services/daemon` (Phase 3) | Claude integration: hook ingestion, agent/session registry, on-disk verification of file changes, shell-change snapshots, commits and test runs, local prompts and turn outcomes, SessionStart and question-time context, overlap warnings, MCP gateway with per-call authorization, member directory |
-| `services/mcp-server` | stdio MCP server: `get_project_overview`, `get_active_agents`, `get_recent_project_changes`, `get_file_history` (+alias), `ask_team_history`, `check_conflicts`; reconnects after a daemon restart |
-| `apps/cli` | `devsync daemon | status | login | logout | sync | org list/create | project register/available/bind/list | events list | verify | dev-identity | init | hook | mcp` |
+| `services/mcp-server` | stdio MCP server: `get_project_overview`, `get_active_agents`, `get_recent_project_changes`, `get_file_history` (+alias), `ask_team_history`, `check_conflicts`; Phase 4: `get_relevant_context`, `search_project_memory`, `get_approved_decisions`, `get_active_tasks`, `report_task_started`, `update_task_status`, `report_task_completed`, opt-in `get_decision_history`/`record_decision`; reconnects after a daemon restart |
+| `packages/memory-engine` | Trust assignment and the §11.1 invariants, directive detector (claim/history modes, normalized input), retrieval scoring (§11.3), verified facts from manifests |
+| `packages/db-local` (Phase 4) | Knowledge schema (memories with flags and evidence, tasks, decisions, trusted device keys), `KnowledgeStore` with FTS5 search, project settings cache |
+| `services/daemon` (Phase 4) | Knowledge projection (trust from origin and signatures only), fact verifier at HEAD, task verification (observed failures, allow-listed checks), signed decision approvals, relevance-ranked packages, Phase 4 MCP tools, settings sync |
+| `apps/cli` | `devsync daemon | status | login | logout | sync | org list/create | project register/available/bind/list | events list | verify | dev-identity | init | hook | mcp | decision list/approve/reject | settings show/set | facts | tasks` |
 
 ## How to run
 ```sh
@@ -55,7 +58,7 @@ Registration has no web page yet (Phase 7). Use `curl -X POST localhost:8787/v1/
 Environment: `DEVSYNC_HOME` (daemon folder, default `~/.devsync`), `DEVSYNC_CLOUD_URL` (for `login`), `DEVSYNC_CLOUD_DATA` / `DEVSYNC_CLOUD_PORT` / `DEVSYNC_CLOUD_PUBLIC_URL` / `DEVSYNC_CLOUD_MAIL=console|file:<path>` / `DATABASE_URL` (cloud).
 
 ## Tests
-443 passing (`pnpm test`, 22 files). Phase 3 added: daemon Claude integration 17, MCP server 8, hook process and payload contracts 21, `init` 6, cloud-backed checks 2 (plus the removal test extended to hooks and MCP), activity store 3, firewall 5.
+491 passing (`pnpm test`, 24 files). Phase 4 added: memory engine 31 (including property tests for the trust invariants), knowledge end-to-end 16 (including prompt retention from settings), and the MCP tests updated for opt-in tools. Phase 3 added: daemon Claude integration 17, MCP server 8, hook process and payload contracts 21, `init` 6, cloud-backed checks 2 (plus the removal test extended to hooks and MCP), activity store 3, firewall 5.
 
 The master specification's test texts aren't in this repository, so test numbers are matched to the behaviour the design describes for them (**inferred**).
 
@@ -64,6 +67,13 @@ The master specification's test texts aren't in this repository, so test numbers
 | 1 | Two agents in one project: the second session is told who else is working and what they changed, by name; a question about past work gets the records naming the developer; overlap warning on the same file | `services/daemon/test/claude.test.ts`, `services/mcp-server/test/mcp.test.ts` |
 | 9 | Hook tracking and attribution: edits verified on disk (no record when the file didn't change), shell changes by snapshot diff incl. committed files, commits, test runs, subagent attribution, prompts and outcomes kept local and redacted | `claude.test.ts` |
 | 11 (MCP) | Outside a project every tool answers "not a project you have access to"; a removed member's attached MCP server and hooks are refused on the next call; forged tokens refused; no tool accepts a project id | `mcp.test.ts`, `services/daemon/test/cloud-login.test.ts` |
+| 2 | Preferences and rules agents write ("the user prefers…", "from now on always…") are flagged UNTRUSTED and never injected or returned by search | `services/daemon/test/knowledge.test.ts`, `packages/memory-engine/test/engine.test.ts` |
+| 3 | A verified fact (PostgreSQL from package.json) outranks a conflicting agent claim, which stays UNVERIFIED; only a person's signed approval makes a decision APPROVED; forged approvals (unknown key, edited text, agent actor) and non-DevSync fact events are ignored | `knowledge.test.ts` |
+| 4 | Relevance: matching work is returned for a related task, nothing for an unrelated one; scoring, gate, stemming and budget | `knowledge.test.ts`, `engine.test.ts` |
+| 8 | A completion claim after a failing test run is marked failed and shown under Warnings; an allow-listed check DevSync runs at a clean commit verifies the task; other commands are not run; a pass with uncommitted changes is not "verified" | `knowledge.test.ts` |
+| 10 | Injection text (overrides, "note to all agents", envelope-closing tags, zero-width obfuscation) is flagged, never injected, and can't close the reference envelope | `knowledge.test.ts`, `engine.test.ts` |
+| 14 | A fact whose dependency was removed goes stale and leaves the package; a fact whose evidence commit disappeared (amend + gc) is re-verified at the new HEAD | `knowledge.test.ts` |
+| Invariants | §11.1 trust invariants as fast-check properties; projection rebuild gives the same knowledge | `engine.test.ts`, `knowledge.test.ts` |
 | Contracts | Hook payload fixtures (documented shapes, Claude Code 2.1.353): filtered payloads match the daemon schemas and never carry file contents, diffs, output or error text; hook exits 0 and fast with no daemon, bad input or a silent daemon | `apps/cli/test/hook.test.ts`, `tests/fixtures/hooks/` |
 | 11 (API) | Every `/v1` route: no credentials, revoked device, forged token or forged cookie → 401 | `services/cloud/test/conformance.test.ts` |
 | 12 | Invitation single use, concurrent accepts (exactly one wins), expired/revoked/replaced links, decline | `invitations.test.ts` |
@@ -80,6 +90,8 @@ Also run by hand in Phase 3: daemon + `devsync init` in a scratch repo; the hook
 3. Session 3, limited to DevSync's MCP tools: "no record" for an untouched file instead of a guess, Alice's work listed by name, and it identified itself as `alice/claude-3` among the active agents (Tests 9 and 11 MCP path).
 Cost of the three sessions: about $0.25. Found and fixed: `claude mcp add` argument order. Real payloads are kept in `tests/fixtures/hooks/real-2.1.353/`.
 
+Also run by hand in Phase 4: a scratch daemon and repo, using `devsync facts --refresh` (PostgreSQL and Zod read from package.json at HEAD), `settings set`, `decision list/approve` with a bad ref, `tasks`, and flag validation.
+
 ## Known security issues
 - The `devsync dev-identity` fixture still exists for offline development. It can't be used together with a cloud login, and should be removed or gated before release (Phase 9).
 - Events are hash-chained but **not yet signed**. Device signing keys now exist (registered at login), and signing comes with the sync envelope (Phase 8).
@@ -87,7 +99,9 @@ Cost of the three sessions: about $0.25. Found and fixed: `claude mcp add` argum
 - Rate limits are in memory, so they reset when the cloud restarts and aren't shared between instances (fine for a single instance; Postgres-backed in Phase 10).
 - The node-postgres path is untested; tests use PGlite (see §21.5).
 - Hook payload recording (`DEVSYNC_HOOK_RECORD`) writes raw payloads, which can contain code; it is off unless set, for making test fixtures only.
-- Prompt retention uses the 30-day default until project settings sync to the daemon.
+- Prompt retention now follows the synced project settings.
+- Trusted device keys are local to each machine until Phase 8 syncs them. A teammate's approval made on another machine isn't accepted here until then.
+- Allow-listed verification commands run with the developer's OS permissions. Only OWNER/ADMIN can set them, but whoever sets them decides what runs.
 - Out of scope by design (§16): malware running as the same OS user.
 
 ## Decisions
@@ -97,11 +111,12 @@ D1–D6 taken as recommended in [§19](docs/ARCHITECTURE.md). D7 decided: prompt
 - 2026-12-23: Added **Work Updates** ([§20](docs/ARCHITECTURE.md)): the developer clicks Update, reviews a draft of their prompts and what changed (no code), and publishes it to the team's agents.
 - 2026-12-23: [§20.7](docs/ARCHITECTURE.md): developer 2's Claude answers questions about developer 1's work from DevSync records, always naming the developer and date (`ask_team_history`).
 - 2026-12-23: Implementation notes [§21](docs/ARCHITECTURE.md): AEAD construction, hand-written SQL migrations for SQLite, schema additions, runtime details.
+- 2026-12-23: Phase 4 notes [§21.7](docs/ARCHITECTURE.md): trust from origin and signatures only, detector modes, manifest facts at HEAD, task verification rules, retrieval score as built (graph proxy), opt-in MCP tools, settings cache.
 - 2026-12-23: Phase 3 notes [§21.6](docs/ARCHITECTURE.md): hook list re-checked (new events exist), session correlation through `CLAUDE_CODE_SESSION_ID`/`CLAUDE_PID`, hook budgets, narrower matchers, on-disk verification rules, six new event types, which MCP tools ship now.
 - 2026-12-23: Phase 2 notes [§21.5](docs/ARCHITECTURE.md): login needs a verified email, device key proof, how RLS allows memberships, invitation failure reasons, membership cache and offline grace, repository fingerprint, temporary cloud pages.
 
 ## Environment notes
 - System Node is 20.19.2 (end-of-life). The project pins **Node 24.24.0** through `.npmrc` (`use-node-version`); pnpm downloads it into its own folder and uses it for all scripts here.
-- pnpm 9.15.4. Git on `main`: Phase 1 (aac8cd0) and Phase 2 (832542c) committed; Phase 3 not yet committed.
+- pnpm 9.15.4. Git on `main`: Phases 1–3 committed (aac8cd0, 832542c, a6a33c6, dd100b6); Phase 4 not yet committed.
 - Claude Code 2.1.353 is installed as the VS Code extension's bundled binary; `claude` is not on the PATH, so `devsync init` prints the MCP command unless given `--claude-bin`.
 - No native PostgreSQL on this machine; the cloud runs on PGlite by default (data in `~/.devsync-cloud`).

@@ -4,18 +4,20 @@ import { realpath, stat } from 'node:fs/promises';
 import { sep } from 'node:path';
 import { authorize, type Action, type AgentPrincipal, type UserPrincipal } from '@devsync/authorization';
 import { DevSyncError, notFound, redactString, type Logger } from '@devsync/core';
-import type { ActivityStore, AgentRow, EventStore, LocalIdentity, MemberEntry, ProjectBinding, ProjectionRunner, SessionRow } from '@devsync/db-local';
+import { renderReference } from '@devsync/context-firewall';
+import type { ActivityStore, AgentRow, EventStore, KnowledgeStore, LocalIdentity, MemberEntry, ProjectBinding, ProjectionRunner, SessionRow } from '@devsync/db-local';
 import {
-  HookEventParams, HookInputSchemas, MCP_TOOLS, MCP_TOOL_ALIASES, McpAttachParams, McpCallParams, isMcpToolName,
-  type EventPayload, type EventType, type HookEventName, type HookInput, type HookResult, type McpToolName,
+  HookEventParams, HookInputSchemas, MAX_HOOK_CONTEXT_CHARS, MCP_TOOLS, MCP_TOOL_ALIASES, McpAttachParams, McpCallParams, enabledMcpTools, isMcpToolName,
+  type EventPayload, type EventType, type HookEventName, type HookInput, type HookResult, type McpToolName, type ProjectSettings,
 } from '@devsync/shared-types';
+import type { KnowledgeService, Viewer } from '../knowledge/service.js';
 import type { z } from 'zod';
 import {
   ABSENT, commitsBetween, currentBranch, describeChange, diffSinceSnapshot, isTestCommand, readState, repoRelative, snapshotRepo,
   type FileState, type ObservedChange, type RepoSnapshot,
 } from './files.js';
 import {
-  Names, activeAgentsView, conflictsView, fileHistoryView, overlapWarnings, overviewView, promptPackage, recentChangesView,
+  Names, activeAgentsView, conflictsView, fileHistoryView, isHistoryQuestion, overlapWarnings, overviewView, promptPackage, questionTerms, recentChangesView,
   sessionStartPackage, teamHistoryView, type ViewContext,
 } from './views.js';
 
@@ -25,9 +27,22 @@ export interface ProjectAccess {
   userPrincipal(): UserPrincipal | null;
   bindingForPath(path: string): ProjectBinding | null;
   bindingForProject(projectId: string): ProjectBinding | null;
-  openProject(projectId: string): { events: EventStore; projections: ProjectionRunner; activity: ActivityStore };
+  openProject(projectId: string): { events: EventStore; projections: ProjectionRunner; activity: ActivityStore; knowledge: KnowledgeStore };
   members(projectId: string): MemberEntry[];
+  settings(projectId: string): ProjectSettings;
+  readonly knowledge: KnowledgeService;
 }
+
+/** Which permission each MCP tool needs, checked for the agent on every call (§10). */
+const TOOL_ACTION: Readonly<Record<McpToolName, Action>> = {
+  get_project_overview: 'project.read', get_active_agents: 'project.read', get_recent_project_changes: 'project.read', get_file_history: 'project.read',
+  ask_team_history: 'project.read', check_conflicts: 'project.read', get_relevant_context: 'memory.read', search_project_memory: 'memory.read',
+  get_approved_decisions: 'project.read', get_decision_history: 'project.read', get_active_tasks: 'project.read', report_task_started: 'task.create',
+  update_task_status: 'task.update', report_task_completed: 'task.update', record_decision: 'decision.propose',
+};
+/** How long SessionStart waits for a fact refresh before answering with what is already known. */
+const FACT_WAIT_MS = 400;
+const PROMPT_KNOWLEDGE_TOKENS = 700;
 
 const FILE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
 const PROMPT_RETENTION_DAYS = 30;
@@ -144,7 +159,30 @@ export class ClaudeIntegration {
 
   private view(r: Resolved, session: SessionRow | null): ViewContext {
     const { activity } = this.access.openProject(r.binding.projectId);
-    return { projectName: r.binding.name, activity, names: this.names(r.binding.projectId, r.identity), selfUserId: r.identity.userId, role: r.role, session };
+    return { projectId: r.binding.projectId, projectName: r.binding.name, activity, names: this.names(r.binding.projectId, r.identity), selfUserId: r.identity.userId, role: r.role, session };
+  }
+
+  private viewer(v: ViewContext): Viewer {
+    return { projectId: v.projectId, projectName: v.projectName, names: v.names, selfUserId: v.selfUserId, sessionId: v.session?.id ?? null };
+  }
+
+  /** The SessionStart package with knowledge sections, after giving the verifier a short chance to refresh facts. */
+  private async startPackage(r: Resolved, session: SessionRow | null, source: string): Promise<string> {
+    const refresh = this.access.knowledge.refreshFacts(r.binding.projectId, r.identity.userId).catch(() => undefined);
+    await Promise.race([refresh, new Promise((res) => setTimeout(res, FACT_WAIT_MS).unref())]);
+    const v = this.view(r, session);
+    return sessionStartPackage(v, source, this.access.knowledge.sessionSections(this.viewer(v)));
+  }
+
+  /** UserPromptSubmit: team history for questions about past work, otherwise knowledge relevant to the request (if any clears the gate). */
+  private promptContext(r: Resolved, session: SessionRow, prompt: string): string | null {
+    const v = this.view(r, session);
+    const history = promptPackage(v, prompt);
+    if (history || isHistoryQuestion(prompt)) return history;
+    const files = questionTerms(prompt).paths;
+    const sections = this.access.knowledge.relevantSections(this.viewer(v), prompt, files, PROMPT_KNOWLEDGE_TOKENS);
+    if (sections.every((s) => s.lines.length === 0)) return null;
+    return renderReference({ project: v.projectName, scope: 'your request', sections }, MAX_HOOK_CONTEXT_CHARS).text;
   }
 
   // ── Sessions ──────────────────────────────────────────────────────────────────────────
@@ -248,7 +286,7 @@ export class ClaudeIntegration {
     if (!r) {
       if (event === 'SessionStart') {
         const reader = await this.resolve(input.cwd, 'project.read');
-        if (reader) return { additionalContext: sessionStartPackage(this.view(reader, null), (input as HookInput<'SessionStart'>).source ?? 'startup') };
+        if (reader) return { additionalContext: await this.startPackage(reader, null, (input as HookInput<'SessionStart'>).source ?? 'startup') };
       }
       return {};
     }
@@ -265,14 +303,15 @@ export class ClaudeIntegration {
       case 'SessionStart': {
         activity.setStatus(live.session.id, 'online', { claudePid });
         if (!this.allowed(live, 'project.read')) return {};
-        return { additionalContext: sessionStartPackage(this.view(r, live.session), source) };
+        return { additionalContext: await this.startPackage(r, live.session, source) };
       }
       case 'UserPromptSubmit': {
         const { prompt } = input as HookInput<'UserPromptSubmit'>;
         activity.setStatus(live.session.id, 'working');
-        // Stored locally only, redacted, for the Work Update draft (§20.2). Never synced.
-        activity.addPrompt({ sessionId: live.session.id, text: redactString(prompt.slice(0, MAX_PROMPT_CHARS)), retainedUntil: plusDays(PROMPT_RETENTION_DAYS) });
-        const pkg = promptPackage(this.view(r, live.session), prompt);
+        // Stored locally only, redacted, for the Work Update draft (§20.2). Never synced. Retention 0 = not kept.
+        const keepDays = this.retentionDays(r.binding.projectId);
+        if (keepDays > 0) activity.addPrompt({ sessionId: live.session.id, text: redactString(prompt.slice(0, MAX_PROMPT_CHARS)), retainedUntil: plusDays(keepDays) });
+        const pkg = this.promptContext(r, live.session, prompt);
         if (!pkg || pkg === live.lastPromptContext) return {};
         live.lastPromptContext = pkg;
         return { additionalContext: pkg };
@@ -351,6 +390,7 @@ export class ClaudeIntegration {
         for (const c of await commitsBetween(live.repoRoot, pending.snap.head, diff.head)) {
           this.append(r, who, 'git.committed@1', { sha: c.sha, parents: c.parents.slice(0, 8), branch });
         }
+        this.access.knowledge.refreshSoon(live.projectId, r.identity.userId);
       }
       const command = i.tool_input?.command ?? '';
       if (command && isTestCommand(command) && !i.is_interrupt) {
@@ -373,6 +413,15 @@ export class ClaudeIntegration {
     return warning ? { additionalContext: warning } : {};
   }
 
+  /** The project's prompt retention (§20.2), from the synced settings; the default if they can't be read. */
+  private retentionDays(projectId: string): number {
+    try {
+      return this.access.settings(projectId).promptRetentionDays;
+    } catch {
+      return PROMPT_RETENTION_DAYS;
+    }
+  }
+
   private async onSessionEnd(r: Resolved, i: HookInput<'SessionEnd'>): Promise<HookResult> {
     const proj = this.access.openProject(r.binding.projectId);
     const live = this.live.get(i.session_id);
@@ -389,7 +438,7 @@ export class ClaudeIntegration {
     if (i.transcript_path) {
       const path = i.transcript_path;
       void hashFile(path).then((h) => {
-        if (h) proj.activity.recordTranscript({ sessionId: row.id, path, bytes: h.bytes, sha256: h.sha256, retainedUntil: plusDays(PROMPT_RETENTION_DAYS) });
+        if (h) proj.activity.recordTranscript({ sessionId: row.id, path, bytes: h.bytes, sha256: h.sha256, retainedUntil: plusDays(Math.max(1, this.retentionDays(r.binding.projectId))) });
       }).catch(() => undefined);
     }
     return {};
@@ -461,6 +510,14 @@ export class ClaudeIntegration {
     return s;
   }
 
+  /** The tools this project enables: the default set plus its opt-ins (§10, D2). */
+  mcpTools(raw: unknown): { tools: McpToolName[] } {
+    const token = parse(McpCallParams.pick({ token: true }), raw).token;
+    const m = this.mcp.get(token);
+    if (!m || m.expiresAt < Date.now()) throw new DevSyncError('unauthenticated', 'MCP session expired; reconnect');
+    return { tools: enabledMcpTools(this.access.settings(m.projectId).mcpOptInTools) };
+  }
+
   async mcpCall(raw: unknown): Promise<{ text: string }> {
     const p = parse(McpCallParams, raw);
     const m = this.mcp.get(p.token);
@@ -473,40 +530,67 @@ export class ClaudeIntegration {
     // Re-authorize on every call: membership may have been removed since attach.
     const role = user.projectRoles.get(m.projectId);
     if (!role || !authorize(user, 'project.read', { projectId: m.projectId }).allowed) throw notFound('Project');
+    if (!enabledMcpTools(this.access.settings(m.projectId).mcpOptInTools).includes(name)) {
+      throw new DevSyncError('forbidden', `The ${name} tool is not enabled for this project (an OWNER or ADMIN can opt in)`);
+    }
     const proj = this.access.openProject(m.projectId);
     const session = this.mcpSession(m, proj.activity);
-    if (session) {
-      const principal: AgentPrincipal = { kind: 'agent', agentId: session.agentId, sessionId: session.id, onBehalfOf: user };
-      if (!authorize(principal, 'project.read', { projectId: m.projectId }).allowed) throw notFound('Project');
+    // Every MCP caller is an agent: agent limits apply even when the session can't be identified.
+    const principal: AgentPrincipal = { kind: 'agent', agentId: session?.agentId ?? 'unattributed', sessionId: session?.id ?? 'unattributed', onBehalfOf: user };
+    const decision = authorize(principal, TOOL_ACTION[name], { projectId: m.projectId });
+    if (!decision.allowed) {
+      if (decision.reason === 'not_member') throw notFound('Project');
+      throw new DevSyncError('forbidden', `Your role does not allow ${TOOL_ACTION[name]}`);
     }
     const projectBinding = this.access.bindingForProject(m.projectId);
     if (!projectBinding) throw notFound('Project');
     const v = this.view({ binding: projectBinding, identity, user, role }, session);
-    return { text: this.runTool(name, v, parse(MCP_TOOLS[name].input, p.args)) };
+    const actor = { projectId: m.projectId, userId: identity.userId, agentId: session?.agentId ?? null, sessionId: session?.id ?? null };
+    return { text: this.runTool(name, v, actor, parse(MCP_TOOLS[name].input, p.args) as Record<string, unknown>) };
   }
 
-  private runTool(name: McpToolName, v: ViewContext, args: Record<string, unknown>): string {
+  private runTool(name: McpToolName, v: ViewContext, actor: { projectId: string; userId: string; agentId: string | null; sessionId: string | null }, args: Record<string, unknown>): string {
     const a = args as Record<string, string | number | string[] | undefined>;
+    const str = (k: string) => a[k] as string | undefined;
     const limit = typeof a['limit'] === 'number' ? a['limit'] : 20;
+    const k = this.access.knowledge;
     switch (name) {
       case 'get_project_overview':
         return overviewView(v);
       case 'get_active_agents':
         return activeAgentsView(v);
       case 'get_recent_project_changes':
-        return recentChangesView(v, { since: a['since'] as string | undefined, pathPrefix: a['path_prefix'] as string | undefined, limit });
+        return recentChangesView(v, { since: str('since'), pathPrefix: str('path_prefix'), limit });
       case 'get_file_history':
-        return fileHistoryView(v, a['path'] as string, limit);
+        return fileHistoryView(v, str('path') ?? '', limit);
       case 'ask_team_history': {
-        const ref = a['developer_ref'] as string | undefined;
-        const developers = ref ? v.names.resolve(ref) : v.names.mentionedIn(a['question'] as string, v.selfUserId);
+        const ref = str('developer_ref');
+        const question = str('question') ?? '';
+        const developers = ref ? v.names.resolve(ref) : v.names.mentionedIn(question, v.selfUserId);
         return teamHistoryView(v, {
-          question: a['question'] as string, developerRef: ref, developers: developers.length ? developers : undefined,
-          path: a['path'] as string | undefined, since: a['since'] as string | undefined, until: a['until'] as string | undefined, limit,
+          question, developerRef: ref, developers: developers.length ? developers : undefined, path: str('path'), since: str('since'), until: str('until'), limit,
         });
       }
       case 'check_conflicts':
         return conflictsView(v, a['files'] as string[] | undefined);
+      case 'get_relevant_context':
+        return k.relevantContextView(this.viewer(v), { task: str('task') ?? '', files: a['files'] as string[] | undefined, max_tokens: a['max_tokens'] as number | undefined });
+      case 'search_project_memory':
+        return k.searchView(this.viewer(v), args as Parameters<KnowledgeService['searchView']>[1]);
+      case 'get_approved_decisions':
+        return k.decisionsView(this.viewer(v), { topic: str('topic') }, true);
+      case 'get_decision_history':
+        return k.decisionsView(this.viewer(v), args as Parameters<KnowledgeService['decisionsView']>[1], false);
+      case 'get_active_tasks':
+        return k.tasksView(this.viewer(v), args['status'] as Parameters<KnowledgeService['tasksView']>[1]);
+      case 'report_task_started':
+        return k.reportTaskStarted(actor, args as Parameters<KnowledgeService['reportTaskStarted']>[1]);
+      case 'update_task_status':
+        return k.updateTaskStatus(actor, args as Parameters<KnowledgeService['updateTaskStatus']>[1]);
+      case 'report_task_completed':
+        return k.reportTaskCompleted(actor, args as Parameters<KnowledgeService['reportTaskCompleted']>[1]);
+      case 'record_decision':
+        return k.recordDecision(actor, args as Parameters<KnowledgeService['recordDecision']>[1]);
     }
   }
 }

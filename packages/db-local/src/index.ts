@@ -10,3 +10,7 @@ export {
 export { ActivityStore, type AgentRow, type SessionRow, type SessionStatus, type ChangeRow, type CommitRow, type TestRow } from './activity.js';
 export { PROJECT_MIGRATIONS } from './schema/project.js';
 export { CONTROL_MIGRATIONS } from './schema/control.js';
+export {
+  KnowledgeStore, ftsQuery, type MemoryRow, type NewMemory, type MemoryCategory, type VerificationStatus, type TaskRow, type TaskStatus,
+  type DecisionRow, type DecisionStatus,
+} from './knowledge-store.js';
