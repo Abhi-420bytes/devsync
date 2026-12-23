@@ -10,13 +10,14 @@
   },
   "dependencies": {
     "@devsync/authorization": "workspace:*",
-    "@devsync/core": "workspace:*",
-    "@devsync/db-local": "workspace:*",
-    "@devsync/shared-types": "workspace:*",
-    "zod": "^4.6.7",
-    "@devsync/crypto": "workspace:*",
+    "@devsync/conflict-engine": "workspace:*",
     "@devsync/context-firewall": "workspace:*",
-    "@devsync/memory-engine": "workspace:*"
+    "@devsync/core": "workspace:*",
+    "@devsync/crypto": "workspace:*",
+    "@devsync/db-local": "workspace:*",
+    "@devsync/memory-engine": "workspace:*",
+    "@devsync/shared-types": "workspace:*",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@devsync/cloud": "workspace:*",

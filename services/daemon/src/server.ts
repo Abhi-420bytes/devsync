@@ -7,6 +7,8 @@ import { DaemonService } from './service.js';
 
 export interface RunningDaemon {
   paths: DaemonPaths;
+  /** The service behind the socket, for tests and embedders (waiting on the watcher, verification runs). */
+  service: DaemonService;
   close(): Promise<void>;
 }
 
@@ -73,13 +75,17 @@ function handleLine(service: DaemonService, socket: Socket, line: string, log: L
  * Start the daemon on a Unix socket inside a 0700 directory, with the socket itself 0600:
  * only the same OS user can connect (ARCHITECTURE §2, §16).
  */
-export async function startDaemon(opts: { home?: string; logger?: Logger } = {}): Promise<RunningDaemon> {
+/**
+ * `watch` turns on the human-change watcher (Test 6): on for `devsync daemon`, off by default for embedders and
+ * tests that write repository files directly.
+ */
+export async function startDaemon(opts: { home?: string; logger?: Logger; watch?: boolean } = {}): Promise<RunningDaemon> {
   const paths = resolvePaths(opts.home);
   const log = opts.logger ?? createLogger({ name: 'devsync-daemon' });
   ensurePrivateDir(paths.home);
   await clearStaleSocket(paths.socketPath);
 
-  const service = new DaemonService(paths, log);
+  const service = new DaemonService(paths, log, { watch: opts.watch ?? false });
   const sockets = new Set<Socket>();
   const server = createServer((socket) => {
     sockets.add(socket);
@@ -117,6 +123,7 @@ export async function startDaemon(opts: { home?: string; logger?: Logger } = {})
   let closed = false;
   return {
     paths,
+    service,
     close: async () => {
       if (closed) return;
       closed = true;

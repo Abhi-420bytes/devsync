@@ -13,9 +13,9 @@ describe('event registry', () => {
   });
 
   it('upcasts old versions to the latest', () => {
-    expect(latestVersion('file.changed@1')).toBe('file.changed@2');
+    expect(latestVersion('file.changed@1')).toBe('file.changed@3');
     const r = upcast('file.changed@1', { path: 'a.ts', change_type: 'added', lines_added: 3, lines_removed: 0 });
-    expect(r.type).toBe('file.changed@2');
+    expect(r.type).toBe('file.changed@3');
     expect(parseEventPayload(r.type, r.payload).ok).toBe(true);
     expect(upcast('project.registered@1', { name: 'x' }).type).toBe('project.registered@1');
   });

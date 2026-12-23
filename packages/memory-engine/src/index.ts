@@ -5,3 +5,4 @@ export {
   WEIGHTS, RELEVANCE_GATE, MIN_TEXT, HALF_LIFE_DAYS, type Candidate, type Signals, type Scored,
 } from './scoring.js';
 export { factsFromManifest, isManifestPath, MANIFEST_NAMES, type ManifestFact } from './facts.js';
+export { stripCode, looksLikeCode, isFollowUp, CODE_MARKER } from './code.js';

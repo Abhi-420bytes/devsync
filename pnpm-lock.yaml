@@ -72,6 +72,12 @@ importers:
         specifier: workspace:*
         version: link:../shared-types
 
+  packages/conflict-engine:
+    dependencies:
+      typescript:
+        specifier: ~5.9.3
+        version: 5.9.3
+
   packages/context-firewall:
     dependencies:
       '@devsync/core':
@@ -161,6 +167,9 @@ importers:
       '@devsync/authorization':
         specifier: workspace:*
         version: link:../../packages/authorization
+      '@devsync/conflict-engine':
+        specifier: workspace:*
+        version: link:../../packages/conflict-engine
       '@devsync/context-firewall':
         specifier: workspace:*
         version: link:../../packages/context-firewall

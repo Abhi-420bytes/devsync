@@ -117,7 +117,7 @@ describe('projections', () => {
     store.append(change('a.ts'));
     new ProjectionRunner(db, [fileChangesProjection]).catchUp();
     db.prepare("INSERT INTO file_changes (id, project_id, event_id, path, change_type, lines_added, lines_removed, actor_type, author_user_id, at) SELECT 'junk', project_id, 'junk', 'x', 'added', 0, 0, 'human', 'u', 'now' FROM sync_state").run();
-    new ProjectionRunner(db, [{ ...fileChangesProjection, version: 2 }]).catchUp();
+    new ProjectionRunner(db, [{ ...fileChangesProjection, version: fileChangesProjection.version + 1 }]).catchUp();
     expect(queryFileChanges(db, { limit: 10 }).map((r) => r.path)).toEqual(['a.ts']);
   });
 });

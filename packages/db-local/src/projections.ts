@@ -95,19 +95,20 @@ export class ProjectionRunner {
 /** `file.changed` events → the file_changes read model (used by file history, conflicts, and Work Updates). */
 export const fileChangesProjection: Projection = {
   name: 'file_changes',
-  version: 1,
-  types: ['file.changed@2'],
+  version: 2,
+  types: ['file.changed@3'],
   reset: (db) => {
     db.prepare('DELETE FROM file_changes').run();
   },
   apply: (db, e) => {
-    const p = e.payload as EventPayload<'file.changed@2'>;
+    const p = e.payload as EventPayload<'file.changed@3'>;
     db.prepare(
       `INSERT INTO file_changes (id, project_id, event_id, path, change_type, before_hash, after_hash, lines_added, lines_removed,
-         symbols, actor_type, author_user_id, agent_id, session_id, branch, at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (event_id) DO NOTHING`,
+         symbols, hunks, exported_symbols, imports, actor_type, author_user_id, agent_id, session_id, branch, source, verified, at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (event_id) DO NOTHING`,
     ).run(uuidv7(), e.projectId, e.eventId, p.path, p.change_type, p.before_hash, p.after_hash, p.lines_added, p.lines_removed,
-      JSON.stringify(p.symbols), e.actorType, e.authorUserId, e.agentId, e.sessionId, p.branch, e.createdAt);
+      JSON.stringify(p.symbols), JSON.stringify(p.hunks), JSON.stringify(p.exported_symbols), JSON.stringify(p.imports),
+      e.actorType, e.authorUserId, e.agentId, e.sessionId, p.branch, e.source, e.source === 'hook' || e.source === 'watcher' ? 1 : 0, e.createdAt);
   },
 };
 

@@ -103,7 +103,7 @@ describe('file changes verified on disk (PostToolUse)', () => {
     await hook('PreToolUse', { session_id: 'S1', tool_name: 'Edit', tool_use_id: 't1', tool_input: { file_path: file } });
     writeFileSync(file, 'export const a = 1;\nexport const b = 3;\nexport const c = 4;\n');
     await hook('PostToolUse', { session_id: 'S1', tool_name: 'Edit', tool_use_id: 't1', tool_input: { file_path: file } });
-    const [e] = await events('file.changed@2');
+    const [e] = await events('file.changed@3');
     expect(e?.payload).toMatchObject({ path: 'src/app.ts', change_type: 'modified', lines_added: 2, lines_removed: 1, branch: 'main' });
     const p = e?.payload as { before_hash: string; after_hash: string };
     expect(p.before_hash).toMatch(/^[0-9a-f]{64}$/);
@@ -114,14 +114,14 @@ describe('file changes verified on disk (PostToolUse)', () => {
     const file = join(repo, 'src', 'app.ts');
     await hook('PreToolUse', { session_id: 'S1', tool_name: 'Edit', tool_use_id: 't1', tool_input: { file_path: file } });
     await hook('PostToolUse', { session_id: 'S1', tool_name: 'Edit', tool_use_id: 't1', tool_input: { file_path: file } });
-    expect(await events('file.changed@2')).toHaveLength(0);
+    expect(await events('file.changed@3')).toHaveLength(0);
   });
 
   it('records a new file from Write as added, using a relative path', async () => {
     await hook('PreToolUse', { session_id: 'S1', tool_name: 'Write', tool_use_id: 't2', tool_input: { file_path: 'src/new.ts' } });
     writeFileSync(join(repo, 'src', 'new.ts'), 'a\nb\nc\n');
     await hook('PostToolUse', { session_id: 'S1', tool_name: 'Write', tool_use_id: 't2', tool_input: { file_path: 'src/new.ts' } });
-    expect((await events('file.changed@2'))[0]?.payload).toMatchObject({ path: 'src/new.ts', change_type: 'added', lines_added: 3, lines_removed: 0, before_hash: null });
+    expect((await events('file.changed@3'))[0]?.payload).toMatchObject({ path: 'src/new.ts', change_type: 'added', lines_added: 3, lines_removed: 0, before_hash: null });
   });
 
   it('never records files outside the repository or inside .git', async () => {
@@ -131,7 +131,7 @@ describe('file changes verified on disk (PostToolUse)', () => {
       writeFileSync(f, 'x\n', { flag: 'a' });
       await hook('PostToolUse', { session_id: 'S1', tool_name: 'Write', tool_use_id: id, tool_input: { file_path: f } });
     }
-    expect(await events('file.changed@2')).toHaveLength(0);
+    expect(await events('file.changed@3')).toHaveLength(0);
   });
 
   it('attributes shell changes by snapshot diff, and records commits and test runs', async () => {
@@ -140,7 +140,7 @@ describe('file changes verified on disk (PostToolUse)', () => {
     git(repo, 'commit', '-q', '-am', 'change b');
     writeFileSync(join(repo, 'notes.txt'), 'todo\n');
     await hook('PostToolUse', { session_id: 'S1', tool_name: 'Bash', tool_use_id: 'b1', tool_input: { command: 'x' } });
-    const changes = (await events('file.changed@2')).map((e) => e.payload as { path: string; change_type: string });
+    const changes = (await events('file.changed@3')).map((e) => e.payload as { path: string; change_type: string });
     // app.ts was committed in the same command: its working copy differs from the pre-command HEAD, so it is a change.
     expect(changes).toEqual(expect.arrayContaining([expect.objectContaining({ path: 'src/app.ts', change_type: 'modified' }), expect.objectContaining({ path: 'notes.txt', change_type: 'added' })]));
     const [commit] = await events('git.committed@1');
@@ -160,7 +160,7 @@ describe('file changes verified on disk (PostToolUse)', () => {
     writeFileSync(join(repo, 'dirty.txt'), 'already here\n');
     await hook('PreToolUse', { session_id: 'S1', tool_name: 'Bash', tool_use_id: 'b1', tool_input: { command: 'ls' } });
     await hook('PostToolUse', { session_id: 'S1', tool_name: 'Bash', tool_use_id: 'b1', tool_input: { command: 'ls' } });
-    expect(await events('file.changed@2')).toHaveLength(0);
+    expect(await events('file.changed@3')).toHaveLength(0);
   });
 });
 
@@ -225,8 +225,9 @@ describe('two agents in one project (Test 1, inferred)', () => {
     writeFileSync(file, 'changed by b\n');
     const r = await hook('PostToolUse', { session_id: 'B', tool_name: 'Edit', tool_use_id: 'b1', tool_input: { file_path: file } });
     expect(r.additionalContext).toContain('## Warnings');
-    expect(r.additionalContext).toContain('src/app.ts was also changed');
-    expect(r.additionalContext).toContain('Alice Chen (alice) via alice/claude-1');
+    // The conflict engine (Phase 5) names the file, both agents and the other developer.
+    expect(r.additionalContext).toMatch(/\[(HIGH|MEDIUM) (file|function) conflict C-[0-9a-f]{8}\][^\n]*src\/app\.ts/);
+    expect(r.additionalContext).toContain('other side: alice/claude-1 (Alice Chen (alice))');
   });
 });
 
@@ -241,7 +242,7 @@ describe('subagents and session end', () => {
     await hook('SubagentStop', { session_id: 'S1', agent_id: 'ag-1', agent_type: 'Explore' });
     const [started] = await events('agent.subagent_started@1');
     expect(started?.payload).toMatchObject({ agent_type: 'Explore', agent_label: 'alice/claude-1/explore-1' });
-    const [change] = await events('file.changed@2');
+    const [change] = await events('file.changed@3');
     expect(change?.agentId).toBe(started?.agentId);
     expect(await events('agent.subagent_stopped@1')).toHaveLength(1);
   });

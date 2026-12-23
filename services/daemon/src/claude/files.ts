@@ -1,11 +1,13 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { open, realpath } from 'node:fs/promises';
+import { analyze, changedSymbols, diffLines, resolveImport, type Hunk } from '@devsync/conflict-engine';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 /**
  * What DevSync observes on disk to verify an agent's file changes (ARCHITECTURE §12, R3).
- * Contents are read only to hash them and count changed lines; they are never stored or sent.
+ * Contents are read only to hash them, count changed lines and find changed symbol names; they are never stored or sent.
  */
 
 /** Files above this size are hashed but not diffed. */
@@ -202,13 +204,43 @@ export interface ObservedChange {
   afterHash: string | null;
   added: number;
   removed: number;
+  /** Structure for conflict detection: line ranges, changed TS/JS symbols, resolved imports. Names and ranges only. */
+  hunks: Hunk[];
+  symbols: string[];
+  exported: string[];
+  imports: Array<{ path: string; names: string[] }>;
+  analyzed: boolean;
 }
 
-export function describeChange(path: string, before: FileState, after: FileState): ObservedChange | null {
+/**
+ * What changed between two states of a file, verified on disk. With `repoRoot`, relative imports of a TS/JS
+ * file are resolved to repository paths (for dependency conflicts).
+ */
+export function describeChange(path: string, before: FileState, after: FileState, repoRoot?: string): ObservedChange | null {
   if (before.hash === after.hash) return null;
   const changeType = before.hash === null ? 'added' : after.hash === null ? 'deleted' : 'modified';
-  const { added, removed } = lineDelta(before.text, after.text);
-  return { path, changeType, beforeHash: before.hash, afterHash: after.hash, added, removed };
+  const bothText = (before.hash === null || before.text !== null) && (after.hash === null || after.text !== null);
+  const d = bothText ? diffLines(before.text, after.text) : { ...lineDelta(before.text, after.text), hunks: [] };
+  const sb = analyze(path, before.text);
+  const sa = analyze(path, after.text);
+  const touched = bothText ? changedSymbols(sb, sa, d.hunks) : [];
+  const exists = (p: string) => repoRoot !== undefined && existsSync(join(repoRoot, p));
+  const imports = (sa?.imports ?? [])
+    .map((i) => ({ path: repoRoot ? resolveImport(path, i.specifier, exists) : null, names: i.names.slice(0, 100) }))
+    .filter((i): i is { path: string; names: string[] } => i.path !== null)
+    .slice(0, 100);
+  return {
+    path, changeType, beforeHash: before.hash, afterHash: after.hash, added: d.added, removed: d.removed, hunks: d.hunks.slice(0, 200),
+    symbols: touched.map((t) => t.name), exported: touched.filter((t) => t.exported).map((t) => t.name), imports, analyzed: sa !== null || sb !== null,
+  };
+}
+
+/** The `file.changed@3` payload for an observed change. */
+export function fileChangedPayload(c: ObservedChange, branch: string | null) {
+  return {
+    path: c.path, change_type: c.changeType, before_hash: c.beforeHash, after_hash: c.afterHash, lines_added: c.added, lines_removed: c.removed,
+    symbols: c.symbols, branch, hunks: c.hunks, exported_symbols: c.exported, imports: c.imports,
+  };
 }
 
 /** Files a shell command changed: compare the snapshot taken before it ran with the repository now. */
@@ -221,7 +253,7 @@ export async function diffSinceSnapshot(repoRoot: string, pre: RepoSnapshot): Pr
   for (const path of [...candidates].slice(0, MAX_SNAPSHOT_FILES)) {
     const before = pre.files.get(path) ?? (await blobState(repoRoot, pre.head, path));
     const after = await readState(join(repoRoot, path));
-    const c = describeChange(path, before, after);
+    const c = describeChange(path, before, after, repoRoot);
     if (c) changes.push(c);
   }
   return { changes, head, dirty: (dirtyNow?.length ?? 0) > 0 };

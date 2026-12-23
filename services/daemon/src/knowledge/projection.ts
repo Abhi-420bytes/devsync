@@ -3,6 +3,7 @@ import { verify } from '@devsync/crypto';
 import { KnowledgeStore, type Db, type Projection, type ProjectionEvent } from '@devsync/db-local';
 import { assignTrust, detectDirectives, type DetectorMode } from '@devsync/memory-engine';
 import type { EventPayload } from '@devsync/shared-types';
+import { updateFlags, updateSearchText } from '../collab/projection.js';
 
 /**
  * Events → memories, tasks and decisions (§11.1, §11.5). Trust is decided here from where an event came
@@ -57,9 +58,9 @@ function apply(db: Db, e: ProjectionEvent): void {
       k.setVerification((e.payload as EventPayload<'fact.invalidated@1'>).subject_key, 'stale');
       return;
     }
-    case 'task.started@1': {
-      const p = e.payload as EventPayload<'task.started@1'>;
-      k.startTask({ id: p.task_id, title: p.title, description: p.description, files: p.files, userId: e.authorUserId, agentId: e.agentId, sessionId: e.sessionId, at: e.createdAt });
+    case 'task.started@2': {
+      const p = e.payload as EventPayload<'task.started@2'>;
+      k.startTask({ id: p.task_id, title: p.title, description: p.description, files: p.files, userId: e.authorUserId, agentId: e.agentId, sessionId: e.sessionId, at: e.createdAt, dependsOn: p.depends_on });
       const d = flagsOf('claim', p.title, p.description);
       k.insertMemory({
         ...base, category: 'agent', kind: 'task_started', subjectKey: `task:${p.task_id}`, title: `In progress: ${p.title}`, body: p.description ?? '',
@@ -156,6 +157,28 @@ function apply(db: Db, e: ProjectionEvent): void {
       k.supersede(subject, id);
       return;
     }
+    case 'update.published@1': {
+      // Indexed as a historical memory so retrieval finds it (§20.4). Only a person publishes; UNVERIFIED, since
+      // it describes past work in their words. Flagged items are left out of the searchable text.
+      if (e.actorType !== 'human') return;
+      const p = e.payload as EventPayload<'update.published@1'>;
+      const subject = `update:${p.update_id}`;
+      if (k.current(subject)) return;
+      const flags = updateFlags(p);
+      k.insertMemory({
+        ...base, authorAgentId: null, category: 'historical', kind: 'work_update', subjectKey: subject,
+        title: flags.some((f) => f.item === 'headline') ? 'Work Update' : p.headline, body: updateSearchText(p, flags),
+        trust: assignTrust({ origin: 'human', flagged: false }), verification: 'unverified', flags: [...new Set(flags.flatMap((f) => f.reasons))],
+        relatedFiles: p.summary.files.map((f) => f.path).slice(0, 100), entityRef: p.update_id,
+      });
+      return;
+    }
+    case 'update.retracted@1': {
+      const p = e.payload as EventPayload<'update.retracted@1'>;
+      const m = k.current(`update:${p.update_id}`);
+      if (m && m.authorUserId === e.authorUserId) k.supersede(`update:${p.update_id}`, `retracted:${e.eventId}`);
+      return;
+    }
     default:
       return;
   }
@@ -163,10 +186,10 @@ function apply(db: Db, e: ProjectionEvent): void {
 
 export const knowledgeProjection: Projection = {
   name: 'knowledge',
-  version: 1,
+  version: 2,
   types: [
-    'fact.verified@1', 'fact.invalidated@1', 'task.started@1', 'task.status_changed@1', 'task.claimed_done@1', 'task.verification@1',
-    'decision.proposed@1', 'decision.decided@1',
+    'fact.verified@1', 'fact.invalidated@1', 'task.started@2', 'task.status_changed@1', 'task.claimed_done@1', 'task.verification@1',
+    'decision.proposed@1', 'decision.decided@1', 'update.published@1', 'update.retracted@1',
   ],
   reset: (db) => store(db).reset(),
   apply,

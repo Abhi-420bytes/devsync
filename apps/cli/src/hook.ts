@@ -150,8 +150,12 @@ export async function runHook(arg: string | undefined): Promise<string> {
   if (Number.isInteger(pid) && pid > 0) env['claudePid'] = pid;
   const request = `${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'hook.event', params: { event, input: pickHookFields(raw), env } })}\n`;
   const budget = Number(process.env['DEVSYNC_HOOK_BUDGET_MS']) || BUDGET_MS[event] || DEFAULT_BUDGET_MS;
-  const result = (await ask(socketPath(), request, budget)) as { additionalContext?: unknown } | null;
+  const result = (await ask(socketPath(), request, budget)) as { additionalContext?: unknown; permissionDecision?: unknown; permissionDecisionReason?: unknown } | null;
   if (result === null) debug('no answer from the daemon (not running, or over budget)');
+  // A file another session locked: Claude Code asks the person before the edit. DevSync never denies on its own.
+  if (event === 'PreToolUse' && result?.permissionDecision === 'ask' && typeof result.permissionDecisionReason === 'string') {
+    return JSON.stringify({ hookSpecificOutput: { hookEventName: event, permissionDecision: 'ask', permissionDecisionReason: result.permissionDecisionReason.slice(0, 1000) } });
+  }
   const context = result?.additionalContext;
   if (typeof context !== 'string' || context === '' || !CONTEXT_EVENTS.has(event)) return '';
   return JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: context } });

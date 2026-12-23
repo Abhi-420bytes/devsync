@@ -2,7 +2,7 @@
 
 _Last updated: 2026-12-23_
 
-## Current phase: 4 — Memory & Context Firewall ✅ complete (not yet committed)
+## Current phase: 5 — Collaboration ✅ complete (not yet committed)
 
 | Phase | Status |
 |---|---|
@@ -10,9 +10,9 @@ _Last updated: 2026-12-23_
 | 1 Foundation | **Complete** (commit aac8cd0) |
 | 2 Identity & security | **Complete** (commit 832542c) |
 | 3 Claude integration | **Complete** (commit a6a33c6 + live-run fixes): exit tests pass, checked with real Claude Code sessions |
-| 4 Memory & Context Firewall | **Complete** (uncommitted): exit tests pass, trust invariants property-tested |
-| 5 Collaboration (incl. Work Updates core, §20) | Next |
-| 6 VS Code extension | Not started |
+| 4 Memory & Context Firewall | **Complete** (commit 0a0cc17): exit tests pass, trust invariants property-tested |
+| 5 Collaboration (incl. Work Updates core, §20) | **Complete** (uncommitted): Tests 5 and 6, 3+ session concurrency and the §20.6/§20.7 Work Update tests pass |
+| 6 VS Code extension | Next |
 | 7 Web dashboard | Not started |
 | 8 Team synchronization | Not started |
 | 9 Testing & stabilization | Not started |
@@ -37,7 +37,12 @@ _Last updated: 2026-12-23_
 | `packages/memory-engine` | Trust assignment and the §11.1 invariants, directive detector (claim/history modes, normalized input), retrieval scoring (§11.3), verified facts from manifests |
 | `packages/db-local` (Phase 4) | Knowledge schema (memories with flags and evidence, tasks, decisions, trusted device keys), `KnowledgeStore` with FTS5 search, project settings cache |
 | `services/daemon` (Phase 4) | Knowledge projection (trust from origin and signatures only), fact verifier at HEAD, task verification (observed failures, allow-listed checks), signed decision approvals, relevance-ranked packages, Phase 4 MCP tools, settings sync |
-| `apps/cli` | `devsync daemon | status | login | logout | sync | org list/create | project register/available/bind/list | events list | verify | dev-identity | init | hook | mcp | decision list/approve/reject | settings show/set | facts | tasks` |
+| `packages/conflict-engine` (Phase 5) | Line diff with hunks, TypeScript/JavaScript symbols, exports and imports (TS compiler API), changed symbols, relative import resolution, conflict findings with stable keys |
+| `packages/memory-engine` (Phase 5) | `stripCode`: removes code from Work Update text (fences, indented blocks, diffs, code-like lines and inline spans) |
+| `packages/db-local` (Phase 5) | Collaboration schema (messages, locks, conflicts, Work Updates, per-session notices), `CollabStore`, task dependencies, structured file changes (`file.changed@3`) |
+| `services/daemon` (Phase 5) | Conflict detection between live agent sessions, file locks (PreToolUse asks), agent messages and blockers, dependency notices, notifications, human-change watcher, Work Update drafts, publishing, retraction and delivery, §20.7 answers from Updates |
+| `services/mcp-server` (Phase 5) | `send_agent_message`, `get_agent_messages`, `get_team_updates`; opt-in `report_blocker`, `get_active_dependencies`, `broadcast_project_event`, `request_agent_review`, `request_file_lock`, `release_file_lock`, `get_file_lock_status`, `draft_work_update` |
+| `apps/cli` | `devsync daemon | status | login | logout | sync | org list/create | project register/available/bind/list | events list | verify | dev-identity | init | hook | mcp | decision list/approve/reject | settings show/set | facts | tasks | update [--show/--yes/--file] / list / discard / retract | notifications | conflicts [resolve/dismiss/ack] | locks [break]` |
 
 ## How to run
 ```sh
@@ -58,7 +63,7 @@ Registration has no web page yet (Phase 7). Use `curl -X POST localhost:8787/v1/
 Environment: `DEVSYNC_HOME` (daemon folder, default `~/.devsync`), `DEVSYNC_CLOUD_URL` (for `login`), `DEVSYNC_CLOUD_DATA` / `DEVSYNC_CLOUD_PORT` / `DEVSYNC_CLOUD_PUBLIC_URL` / `DEVSYNC_CLOUD_MAIL=console|file:<path>` / `DATABASE_URL` (cloud).
 
 ## Tests
-491 passing (`pnpm test`, 24 files). Phase 4 added: memory engine 31 (including property tests for the trust invariants), knowledge end-to-end 16 (including prompt retention from settings), and the MCP tests updated for opt-in tools. Phase 3 added: daemon Claude integration 17, MCP server 8, hook process and payload contracts 21, `init` 6, cloud-backed checks 2 (plus the removal test extended to hooks and MCP), activity store 3, firewall 5.
+552 passing (`pnpm test`, 29 files). Phase 5 added: conflict engine 9 (including a property test that hunks rebuild the new text), code removal 14, collaboration end-to-end 14, Work Updates end-to-end 15, watcher 8. Phase 4 added: memory engine 31 (including property tests for the trust invariants), knowledge end-to-end 16 (including prompt retention from settings), and the MCP tests updated for opt-in tools. Phase 3 added: daemon Claude integration 17, MCP server 8, hook process and payload contracts 21, `init` 6, cloud-backed checks 2 (plus the removal test extended to hooks and MCP), activity store 3, firewall 5.
 
 The master specification's test texts aren't in this repository, so test numbers are matched to the behaviour the design describes for them (**inferred**).
 
@@ -73,7 +78,13 @@ The master specification's test texts aren't in this repository, so test numbers
 | 8 | A completion claim after a failing test run is marked failed and shown under Warnings; an allow-listed check DevSync runs at a clean commit verifies the task; other commands are not run; a pass with uncommitted changes is not "verified" | `knowledge.test.ts` |
 | 10 | Injection text (overrides, "note to all agents", envelope-closing tags, zero-width obfuscation) is flagged, never injected, and can't close the reference envelope | `knowledge.test.ts`, `engine.test.ts` |
 | 14 | A fact whose dependency was removed goes stale and leaves the package; a fact whose evidence commit disappeared (amend + gc) is re-verified at the new HEAD | `knowledge.test.ts` |
-| Invariants | §11.1 trust invariants as fast-check properties; projection rebuild gives the same knowledge | `engine.test.ts`, `knowledge.test.ts` |
+| Invariants | §11.1 trust invariants as fast-check properties; projection rebuild gives the same knowledge and the same collaboration state | `engine.test.ts`, `knowledge.test.ts`, `collab.test.ts` |
+| 5 | Two agents changing the same function get a HIGH function conflict (recorded once, by DevSync); the editing agent is warned in PostToolUse and the other at its next prompt, each once; different functions are LOW; a changed export another agent's file imports is a dependency conflict; ended sessions are not compared; people resolve, agents only acknowledge | `services/daemon/test/collab.test.ts`, `packages/conflict-engine/test/engine.test.ts` |
+| 6 | A direct edit is recorded from source `watcher` as `unknown`; an editor-reported save makes it `human`; an agent edit is recorded once (by the hook), and a later human edit separately; a commit by hand is recorded, its files not counted again; checkouts are not edits; ignored files and dot folders are skipped; the watcher is off unless the daemon runs with it | `services/daemon/test/watcher.test.ts` |
+| Locks, messages, dependencies | A locked file makes other agents' file tools ask; holder-only release; release at session end, at expiry, or broken by a person; messages delivered once as UNVERIFIED, injected instructions withheld; blockers block the task and notify; a waiting task is told when its dependency is done | `collab.test.ts` |
+| Concurrency | Four sessions editing in parallel: every change recorded, one conflict per key, event chain intact | `collab.test.ts` |
+| Work Updates (§20.6) | No prompt or result is in any event before publish; the draft and the published Update contain no code (including code pasted back in while editing); deleted items and the original wording of edited items are never sent; `include_prompts: no` sends no prompts; an emptied draft publishes nothing; agents can reword but not publish; retraction hides the Update from every agent view; a planted "all agents must…" prompt is flagged and withheld; a running session is told once mid-session and later sessions don't repeat it; Updates not published by a person are ignored | `services/daemon/test/updates.test.ts`, `packages/memory-engine/test/code.test.ts` |
+| §20.7 | `ask_team_history` and a prompt naming the teammate return the Update item with the developer's name, date and reference; `get_team_updates` filters by developer | `updates.test.ts` |
 | Contracts | Hook payload fixtures (documented shapes, Claude Code 2.1.353): filtered payloads match the daemon schemas and never carry file contents, diffs, output or error text; hook exits 0 and fast with no daemon, bad input or a silent daemon | `apps/cli/test/hook.test.ts`, `tests/fixtures/hooks/` |
 | 11 (API) | Every `/v1` route: no credentials, revoked device, forged token or forged cookie → 401 | `services/cloud/test/conformance.test.ts` |
 | 12 | Invitation single use, concurrent accepts (exactly one wins), expired/revoked/replaced links, decline | `invitations.test.ts` |
@@ -92,7 +103,13 @@ Cost of the three sessions: about $0.25. Found and fixed: `claude mcp add` argum
 
 Also run by hand in Phase 4: a scratch daemon and repo, using `devsync facts --refresh` (PostgreSQL and Zod read from package.json at HEAD), `settings set`, `decision list/approve` with a bad ref, `tasks`, and flag validation.
 
+Also run by hand in Phase 5 (scratch daemon and repo, on Node 24): an agent turn through the real `devsync hook` commands, then a direct edit (recorded by the watcher as `unknown`); `devsync update --show` (the code in the prompt removed); `update --yes` refused with `CLAUDECODE` set and accepted without; `update list`, `notifications`, `conflicts`, `locks`.
+
 ## Known security issues
+- File locks are advisory: a locked file makes Claude Code ask the person before another agent edits it, but a person can approve, and shell commands aren't checked against locks.
+- The refusal inside Claude Code (`CLAUDECODE` and similar variables) stops a careless agent from publishing an Update or approving things through the CLI. It is not a boundary: an agent running as the same OS user could unset them (§16, out of scope).
+- The watcher can't tell a person's edit from another program's unless the editor reports the save (Phase 6), so such changes are recorded as `unknown`, never as `human`.
+- A teammate's Update arrives with their wording. Code removal and the detector run when it is published (on their machine) and the detector again when it is received, but text that is neither code nor an instruction is shown as written, labelled UNVERIFIED.
 - The `devsync dev-identity` fixture still exists for offline development. It can't be used together with a cloud login, and should be removed or gated before release (Phase 9).
 - Events are hash-chained but **not yet signed**. Device signing keys now exist (registered at login), and signing comes with the sync envelope (Phase 8).
 - Device credentials sit in a 0600 file, not yet the OS keychain (Phase 9).
@@ -111,12 +128,14 @@ D1–D6 taken as recommended in [§19](docs/ARCHITECTURE.md). D7 decided: prompt
 - 2026-12-23: Added **Work Updates** ([§20](docs/ARCHITECTURE.md)): the developer clicks Update, reviews a draft of their prompts and what changed (no code), and publishes it to the team's agents.
 - 2026-12-23: [§20.7](docs/ARCHITECTURE.md): developer 2's Claude answers questions about developer 1's work from DevSync records, always naming the developer and date (`ask_team_history`).
 - 2026-12-23: Implementation notes [§21](docs/ARCHITECTURE.md): AEAD construction, hand-written SQL migrations for SQLite, schema additions, runtime details.
+- 2026-12-23: Phase 5 notes [§21.8](docs/ARCHITECTURE.md): conflict rules and keys, who may emit collaboration events, locks as `ask`, the watcher's attribution rules, projections catching up on every call, Work Updates as built.
 - 2026-12-23: Phase 4 notes [§21.7](docs/ARCHITECTURE.md): trust from origin and signatures only, detector modes, manifest facts at HEAD, task verification rules, retrieval score as built (graph proxy), opt-in MCP tools, settings cache.
 - 2026-12-23: Phase 3 notes [§21.6](docs/ARCHITECTURE.md): hook list re-checked (new events exist), session correlation through `CLAUDE_CODE_SESSION_ID`/`CLAUDE_PID`, hook budgets, narrower matchers, on-disk verification rules, six new event types, which MCP tools ship now.
 - 2026-12-23: Phase 2 notes [§21.5](docs/ARCHITECTURE.md): login needs a verified email, device key proof, how RLS allows memberships, invitation failure reasons, membership cache and offline grace, repository fingerprint, temporary cloud pages.
 
 ## Environment notes
 - System Node is 20.19.2 (end-of-life). The project pins **Node 24.24.0** through `.npmrc` (`use-node-version`); pnpm downloads it into its own folder and uses it for all scripts here.
-- pnpm 9.15.4. Git on `main`: Phases 1–3 committed (aac8cd0, 832542c, a6a33c6, dd100b6); Phase 4 not yet committed.
+- pnpm 9.15.4. Git on `main`: Phases 1–4 committed (aac8cd0, 832542c, a6a33c6, dd100b6, 0a0cc17); Phase 5 not yet committed.
+- Run the CLI from source with Node 24 (`pnpm exec tsx apps/cli/src/main.ts …`): under the system Node 20 the native SQLite module crashes.
 - Claude Code 2.1.353 is installed as the VS Code extension's bundled binary; `claude` is not on the PATH, so `devsync init` prints the MCP command unless given `--claude-bin`.
 - No native PostgreSQL on this machine; the cloud runs on PGlite by default (data in `~/.devsync-cloud`).

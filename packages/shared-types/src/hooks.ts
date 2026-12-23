@@ -77,6 +77,9 @@ export type HookEventParams = z.infer<typeof HookEventParams>;
 export interface HookResult {
   /** Text for Claude's context; only honoured for events that support it. */
   additionalContext?: string;
+  /** PreToolUse only: ask the person before the tool runs (a file locked by another session). Never 'deny'. */
+  permissionDecision?: 'ask';
+  permissionDecisionReason?: string;
 }
 
 /** Claude Code caps injected context at 10,000 characters; DevSync stays well under it. */

@@ -134,7 +134,7 @@ describe('MCP server (Phase 3 core tools)', () => {
     const ARGS: Record<string, Record<string, unknown>> = {
       get_file_history: { path: 'src/login.ts' }, ask_team_history: { question: 'who?' }, get_relevant_context: { task: 'x' },
       search_project_memory: { query: 'x' }, report_task_started: { title: 'x' }, update_task_status: { task_ref: 'T-0001', status: 'blocked' },
-      report_task_completed: { task_ref: 'T-0001', summary: 'x' },
+      report_task_completed: { task_ref: 'T-0001', summary: 'x' }, send_agent_message: { to: 'bob/claude-1', body: 'x' },
     };
     for (const name of enabledMcpTools([])) {
       const args = ARGS[name] ?? {};

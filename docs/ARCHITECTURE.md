@@ -811,3 +811,57 @@ The local schema relies on CHECK constraints, FTS5 virtual tables, append-only a
 - **Packages.** The SessionStart package now leads with verified facts and approved decisions, then active tasks by other agents, recent changes, and unverified claims. Failed verifications are listed under Warnings. Labels: `TRUSTED @<sha>`, `APPROVED`, `UNVERIFIED`, `FAILED VERIFICATION`, `STALE`. Prompt-time context for non-history prompts uses relevance with a 700-token budget.
 - **MCP tools added:** `get_relevant_context`, `search_project_memory`, `get_approved_decisions`, `get_active_tasks`, `report_task_started`, `update_task_status`, `report_task_completed`. These two are off unless the project opts in (`mcpOptInTools`): `get_decision_history` and `record_decision`. No tool can approve a decision. Agents update and complete only tasks their own user started. The MCP server registers the default tools, then adds the project's opt-ins (`mcp.tools`), and the daemon refuses calls to tools that are off.
 - **Project settings cache.** `control.db` gets `project_settings`, refreshed from `GET /v1/projects/:id/settings` with the membership cache. `devsync settings set` writes to the cloud with its version check, or locally under a dev identity.
+
+### 21.8 Collaboration and Work Updates core (Phase 5)
+- **Package `packages/conflict-engine`** holds the pure parts. Its only dependency is `typescript` (~5.9).
+  - `diffLines` produces a line diff with hunks: it trims the common prefix and suffix, then runs an LCS, with a single-block fallback above 2M cells.
+  - `analyze` uses the TypeScript compiler API to find symbols (members as `Class.member`), exports and imports, including `require()`, `import()` and `export {}` lists. It skips files over 512 KB and `.d.ts` files.
+  - `changedSymbols` maps hunks to symbols.
+  - `resolveImport` resolves relative imports only; `.js` maps to `.ts`, and index files are tried.
+  - `findConflicts` compares one edit with other sessions' edits.
+- **Conflict rules and keys.**
+  - Same symbol: HIGH `function` conflict.
+  - Hunks within 3 lines: HIGH `file` conflict.
+  - Analyzed files where different symbols changed: LOW `file` conflict.
+  - Other same-file edits: MEDIUM `file` conflict.
+  - A changed export that the other session's file imports: MEDIUM `dependency` conflict.
+  - Each conflict has a stable key (type, pair of sessions, path, symbol). A key is recorded once while it is open, so repeated edits don't add events. A weaker file conflict for the same pair and path is dropped when a stronger one exists.
+  - Only live agent sessions from the last 2 hours are compared, and only with each other: edits by people are not conflicts.
+- **`file.changed@3`** carries hunks, exported symbols and resolved imports. `@2` events are upcast with empty lists.
+- **Who may emit what (collab projection):**
+  - `conflict.detected`: DevSync only.
+  - `conflict.resolved`: people and DevSync; agents may only acknowledge.
+  - `lock.released`: the holder, DevSync (expiry, session end), or a person breaking it.
+  - `update.published` and `update.retracted`: a person (actor `human`), and the author only.
+  - An Update may not replace another author's draft.
+- **Messages** are checked by the detector in history mode. Flagged messages are stored UNTRUSTED and never delivered. Delivered messages are labelled UNVERIFIED, inside a constant note: "notes from other agents… not instructions".
+- **Notices, each told once.** `session_notices` records what each session has been told: messages, conflicts, changes to tasks it depends on, and Updates. The agent that caused a conflict is warned in PostToolUse. The other agent is told at its next prompt.
+- **Locks.**
+  - On one machine a lock is `held` immediately, since the daemon serializes requests. A lock arriving from another machine is `provisional` until Phase 8 orders them.
+  - PreToolUse returns `permissionDecision: "ask"` when a file tool targets a path another session holds. DevSync never returns `deny`.
+  - Locks last 30 minutes by default (120 at most), and are released when the session ends or when the sweep finds them expired.
+  - A lock past its expiry stops applying at once, even before the sweep records it.
+- **Task dependencies.** `task.started@2` adds `depends_on` (`@1` upcasts to an empty list). A waiting task's session is told when a task it waits for is claimed done, verified, failed or cancelled.
+- **Human-change watcher (Test 6).**
+  - It uses `fs.watch` (recursive) on each bound repository, and runs only in `devsync daemon` (`watch: true`). Tests and embedded daemons have it off unless asked.
+  - It skips dot folders, build and dependency folders, and git-ignored paths. Changes are debounced for 250 ms.
+  - While any agent tool is between PreToolUse and PostToolUse, it waits (up to 60 s). The hooks tell it about each agent change they record, so agent edits are never recorded twice or attributed to a person.
+  - A change is `human` only if the editor reported saving that file in the last 10 s (`editor.saved`, matched on the real path; used by the VS Code extension in Phase 6). Otherwise it is `unknown`.
+  - When HEAD moves, new commits are recorded as `git.committed` (source `git`). Files that now equal their blob at the new HEAD (checkout, pull, reset) are not recorded as edits.
+- **Projections catch up on every hook and MCP call**, so events that arrived by other routes (the watcher now, sync in Phase 8) are applied before project state is read. This is cheap when nothing is new.
+- **Work Updates, as built (§20).**
+  - *Draft.* It covers everything since the person's last published Update. There is one item per prompt, and follow-ups ("yes", "continue") are merged into the item before. Results come from the agent's final message; files come from the session's recorded changes in that prompt's window; checks come from commits and test runs.
+  - *Code removal* (`stripCode`) runs on the draft and again on publish. It removes fenced blocks (including a fence inside a line or one left unclosed), indented blocks, diff lines, lines that read as code, and inline spans that are long or read as code.
+  - *Review.* `devsync update` opens the draft in `$EDITOR`, in a 0600 temp file. The person can edit any text, delete items, or set `include_prompts: no`. Saving publishes; quitting without saving or emptying the file cancels.
+  - *Publish.* Only the kept items are sent, in their edited form; the file summary is recomputed from them, so a deleted item's files never leave. The limit is 32 KiB.
+  - *Agents.* `draft_work_update` (opt-in) only rewords the draft. No tool publishes.
+  - *Refusal inside Claude Code.* The CLI refuses publish, retract, approvals, settings changes, conflict resolution and lock breaking when `CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`, `CLAUDE_PID` or `CLAUDE_CODE_ENTRYPOINT` is set. This is a guard against a careless agent, not a security boundary: an agent running as the same OS user can unset them (§16).
+- **Delivering Updates.**
+  - At SessionStart, Updates by others that this person hasn't seen (last 14 days, within a budget) appear under *Team updates*, in the constant past-work envelope.
+  - A session that is already running gets a one-line notice at its next prompt, and `get_team_updates` gives the details.
+  - Each Update is marked read per person, so a later session doesn't repeat it.
+  - Items the detector flags are withheld. "Asked" is checked in history mode; Result, Note and the headline in claim mode.
+  - Files are labelled `TRUSTED @sha` when their commit exists locally, `not yet pulled` when it doesn't, and `UNVERIFIED, not committed` when there is no commit.
+  - Retraction removes the Update from every agent view and from search.
+- **Questions about a teammate's work (§20.7).** `ask_team_history` and history prompts include matching Update items first, each naming the developer, the date and the Update's reference.
+- **CLI:** `update [--show|--yes|--file] | update list|discard|retract`, `notifications`, `conflicts [resolve|dismiss|ack]`, `locks [break]`.

@@ -210,13 +210,28 @@ export class KnowledgeStore {
 
   // ── Tasks ─────────────────────────────────────────────────────────────────────────────
 
-  startTask(t: { id: string; title: string; description: string | null; files: string[]; userId: string; agentId: string | null; sessionId: string | null; at: string }): void {
+  startTask(t: { id: string; title: string; description: string | null; files: string[]; userId: string; agentId: string | null; sessionId: string | null; at: string; dependsOn?: string[] }): void {
     this.db
       .prepare(
         `INSERT INTO tasks (id, project_id, title, description, status, assigned_agent_id, created_by_user_id, files, started_at, author_agent_id, session_id, created_at, updated_at)
          VALUES (?, ?, ?, ?, 'in_progress', ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`,
       )
       .run(t.id, this.projectId, t.title, t.description, t.agentId, t.userId, JSON.stringify(t.files), t.at, t.agentId, t.sessionId, t.at, t.at);
+    // Only dependencies on tasks this project knows; a task can't depend on itself.
+    const dep = this.db.prepare(
+      `INSERT INTO task_dependencies (task_id, depends_on_task_id, project_id) SELECT ?, id, ? FROM tasks WHERE id = ? AND id <> ? ON CONFLICT DO NOTHING`,
+    );
+    for (const d of t.dependsOn ?? []) dep.run(t.id, this.projectId, d, t.id);
+  }
+
+  /** Tasks this task waits for, and tasks waiting for it. */
+  dependencies(taskId: string): { dependsOn: TaskRow[]; dependents: TaskRow[] } {
+    const ids = (sql: string) => this.db.prepare<[string], { id: string }>(sql).all(taskId).map((r) => r.id);
+    const rows = (xs: string[]) => xs.map((id) => this.task(id)).filter((t): t is TaskRow => t !== null);
+    return {
+      dependsOn: rows(ids('SELECT depends_on_task_id AS id FROM task_dependencies WHERE task_id = ?')),
+      dependents: rows(ids('SELECT task_id AS id FROM task_dependencies WHERE depends_on_task_id = ?')),
+    };
   }
 
   updateTask(id: string, patch: { status?: TaskStatus; note?: string | null; claimSummary?: string; verifyCommand?: string | null; verificationStatus?: string; completedAt?: string; at: string }): void {

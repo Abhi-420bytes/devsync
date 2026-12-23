@@ -1,7 +1,9 @@
-import { realpathSync } from 'node:fs';
-import { resolve, sep } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
-import { isDevSyncError } from '@devsync/core';
+import { DevSyncError, isDevSyncError } from '@devsync/core';
 import { DaemonClient, resolvePaths, startDaemon } from '@devsync/daemon';
 
 const USAGE = `devsync <command>
@@ -29,7 +31,13 @@ const USAGE = `devsync <command>
                                              project settings (OWNER/ADMIN to change)
   facts [--refresh]                          verified facts read from the repository's manifests
   tasks                                      tasks agents reported, with their verification
-  (decision, settings, facts and tasks use --project <id>, or the project containing the current folder)
+  update                                     Work Update: review a draft of your prompts and what changed (no code) in $EDITOR, save to publish
+  update --show | --yes | --file <f>         print the draft | publish it as drafted | publish an edited draft file
+  update list | discard | retract <U-ref>
+  notifications [--since <iso>]              conflicts, messages, reviews, blockers and team updates for you
+  conflicts | conflicts resolve|dismiss|ack <C-ref> [--note <text>]
+  locks | locks break <L-ref>                file locks agents hold (OWNER/ADMIN may break one)
+  (these use --project <id>, or the project containing the current folder)
 
   --json                                     print raw JSON`;
 
@@ -53,10 +61,33 @@ const { values, positionals } = parseArgs({
     'verify-command': { type: 'string', multiple: true },
     'developers-can-approve': { type: 'string' },
     'enable-tool': { type: 'string', multiple: true },
+    show: { type: 'boolean', default: false },
+    yes: { type: 'boolean', default: false },
+    file: { type: 'string' },
+    since: { type: 'string' },
+    note: { type: 'string' },
     json: { type: 'boolean', default: false },
     help: { type: 'boolean', short: 'h', default: false },
   },
 });
+
+/**
+ * Actions only a person may take (publish an Update, approve a decision, change settings, …). An agent could run
+ * the CLI through its shell tool, so refuse inside a Claude Code session. Same-user malware is out of scope (§16).
+ */
+function personOnly(what: string): void {
+  if (process.env['CLAUDECODE'] || process.env['CLAUDE_CODE_SESSION_ID'] || process.env['CLAUDE_PID'] || process.env['CLAUDE_CODE_ENTRYPOINT']) {
+    throw new DevSyncError('forbidden', `${what} must be done by you in your own terminal, not by an agent inside Claude Code`);
+  }
+}
+
+/** Open `file` in the person's editor and wait. Returns false if the editor failed to start. */
+function edit(file: string): boolean {
+  const editor = (process.env['VISUAL'] || process.env['EDITOR'] || 'vi').trim();
+  const [cmd = 'vi', ...args] = editor.split(/\s+/);
+  const r = spawnSync(cmd, [...args, file], { stdio: 'inherit' });
+  return r.status === 0 && !r.error;
+}
 
 /** --project, or the bound project whose repository contains the current folder. */
 async function projectHere(c: DaemonClient): Promise<string> {
@@ -100,7 +131,7 @@ async function main(): Promise<void> {
   }
   switch (cmd) {
     case 'daemon': {
-      const d = await startDaemon();
+      const d = await startDaemon({ watch: true });
       const stop = () => void d.close().then(() => process.exit(0));
       process.once('SIGINT', stop);
       process.once('SIGTERM', stop);
@@ -253,6 +284,7 @@ async function main(): Promise<void> {
           return;
         }
         if (sub === 'approve' || sub === 'reject') {
+          personOnly(`devsync decision ${sub}`);
           const ref = positionals[2];
           if (!ref) throw new UsageError(`decision ${sub} needs a decision ref (see devsync decision list)`);
           const r = await c.call<{ ref: string; status: string }>('decision.decide', { projectId, ref, verdict: sub === 'approve' ? 'approved' : 'rejected' });
@@ -272,6 +304,7 @@ async function main(): Promise<void> {
           return;
         }
         if (sub === 'set') {
+          personOnly('devsync settings set');
           const flag = values['developers-can-approve'];
           if (flag !== undefined && flag !== 'true' && flag !== 'false') throw new UsageError('--developers-can-approve takes true or false');
           const patch = {
@@ -305,6 +338,114 @@ async function main(): Promise<void> {
         const list = await c.call<Task[]>('tasks.list', { projectId });
         print(list, () =>
           list.map((t) => `T-${t.id.replace(/-/g, '').slice(-8)}  ${t.status.padEnd(12)} ${t.title}${t.claimSummary ? ` — claimed: ${t.claimSummary}` : ''}${t.verificationStatus ? ` [${t.verificationStatus}]` : ''}`).join('\n') || 'no tasks');
+      });
+      return;
+    }
+    case 'update': {
+      await withClient(async (c) => {
+        const projectId = await projectHere(c);
+        type Published = { ref: string; items: number; flagged: Array<{ item: number | string; reasons: string[] }>; bytes: number };
+        const report = (r: Published) =>
+          print(r, () => [
+            `published ${r.ref} (${r.items} item(s), ${Math.ceil(r.bytes / 1024)} KiB). Teammates' agents get it at their next prompt or session.`,
+            ...r.flagged.map((f) => `warning: ${typeof f.item === 'number' ? `item ${f.item + 1}` : f.item} was flagged (${f.reasons.join(', ')}) and is not shown to agents`),
+          ].join('\n'));
+        if (sub === 'list') {
+          const list = await c.call<Array<{ ref: string; author: string; headline: string | null; status: string; publishedAt: string | null; items: number; flagged: number }>>('update.list', { projectId });
+          print(list, () => list.map((u) => `${u.ref}  ${u.status.padEnd(9)} ${(u.publishedAt ?? '').slice(0, 16)}  ${u.author}: ${u.headline ?? ''} (${u.items} item(s)${u.flagged ? `, ${u.flagged} flagged` : ''})`).join('\n') || 'no updates');
+          return;
+        }
+        if (sub === 'discard') {
+          await c.call('update.discard', { projectId });
+          print({ discarded: true }, () => 'draft discarded');
+          return;
+        }
+        if (sub === 'retract') {
+          personOnly('devsync update retract');
+          const ref = positionals[2];
+          if (!ref) throw new UsageError('update retract needs an update ref (see devsync update list)');
+          const r = await c.call<{ ref: string }>('update.retract', { projectId, ref });
+          print(r, () => `${r.ref} retracted: agents no longer see it`);
+          return;
+        }
+        if (sub !== undefined) throw new UsageError(`unknown command: update ${sub}`);
+        const { text } = await c.call<{ text: string }>('update.draft', { projectId });
+        if (values.show) {
+          console.log(text);
+          return;
+        }
+        personOnly('Publishing a Work Update');
+        if (values.file) {
+          report(await c.call<Published>('update.publish', { projectId, text: readFileSync(values.file, 'utf8') }));
+          return;
+        }
+        if (values.yes) {
+          report(await c.call<Published>('update.publish', { projectId }));
+          return;
+        }
+        if (!process.stdin.isTTY || !process.stdout.isTTY) throw new UsageError('devsync update needs a terminal to open your editor; use --show, then --file <edited file> or --yes');
+        const dir = mkdtempSync(join(tmpdir(), 'devsync-update-'));
+        const file = join(dir, 'UPDATE.txt');
+        try {
+          writeFileSync(file, text, { mode: 0o600 });
+          const before = statSync(file).mtimeMs;
+          if (!edit(file)) throw new UsageError('the editor exited with an error; nothing was published');
+          if (statSync(file).mtimeMs === before) {
+            console.log('not published: the draft was not saved (it is kept; run devsync update again)');
+            return;
+          }
+          const edited = readFileSync(file, 'utf8');
+          if (edited.split('\n').every((l) => l.startsWith('#') || l.trim() === '')) {
+            console.log('not published: the draft was emptied');
+            return;
+          }
+          report(await c.call<Published>('update.publish', { projectId, text: edited }));
+        } finally {
+          rmSync(dir, { recursive: true, force: true });
+        }
+      });
+      return;
+    }
+    case 'notifications': {
+      await withClient(async (c) => {
+        const projectId = await projectHere(c);
+        const list = await c.call<Array<{ kind: string; at: string; text: string }>>('notifications.list', { projectId, ...(values.since ? { since: values.since } : {}) });
+        print(list, () => list.map((n) => `${n.at.slice(0, 16)}  ${n.kind.padEnd(19)} ${n.text}`).join('\n') || 'nothing new');
+      });
+      return;
+    }
+    case 'conflicts': {
+      await withClient(async (c) => {
+        const projectId = await projectHere(c);
+        if (sub === undefined || sub === 'list') {
+          const list = await c.call<Array<{ ref: string; severity: string; type: string; status: string; description: string; detectedAt: string }>>('conflict.list', { projectId });
+          print(list, () => list.map((x) => `${x.ref}  ${x.severity.padEnd(6)} ${x.type.padEnd(10)} ${x.status.padEnd(12)} ${x.detectedAt.slice(0, 16)}  ${x.description}`).join('\n') || 'no open conflicts');
+          return;
+        }
+        const status = ({ resolve: 'resolved', dismiss: 'dismissed', ack: 'acknowledged' } as Record<string, string>)[sub];
+        if (!status) throw new UsageError(`unknown command: conflicts ${sub}`);
+        personOnly(`devsync conflicts ${sub}`);
+        const ref = positionals[2];
+        if (!ref) throw new UsageError(`conflicts ${sub} needs a conflict ref (see devsync conflicts)`);
+        const r = await c.call<{ ref: string; status: string }>('conflict.resolve', { projectId, ref, status, ...(values.note ? { note: values.note } : {}) });
+        print(r, () => `${r.ref} is now ${r.status}`);
+      });
+      return;
+    }
+    case 'locks': {
+      await withClient(async (c) => {
+        const projectId = await projectHere(c);
+        if (sub === undefined || sub === 'list') {
+          const list = await c.call<Array<{ lockId: string; path: string; expiresAt: string; reason: string | null }>>('lock.list', { projectId });
+          print(list, () => list.map((l) => `L-${l.lockId.replace(/-/g, '').slice(-8)}  ${l.expiresAt.slice(0, 16)}  ${l.path}  ${l.reason ?? ''}`).join('\n') || 'no locks');
+          return;
+        }
+        if (sub !== 'break') throw new UsageError(`unknown command: locks ${sub}`);
+        personOnly('devsync locks break');
+        const ref = positionals[2];
+        if (!ref) throw new UsageError('locks break needs a lock ref (see devsync locks)');
+        const r = await c.call<{ ref: string }>('lock.break', { projectId, ref });
+        print(r, () => `${r.ref} broken`);
       });
       return;
     }

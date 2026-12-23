@@ -399,4 +399,42 @@ CREATE TABLE trusted_device_keys (
 );
 `,
   },
+  {
+    // Phase 5: collaboration (§10) and Work Updates (§20). Structure of changes (names and ranges only), messages,
+    // locks, conflicts, and what each session has already been told.
+    id: '0004_collaboration',
+    up: `
+ALTER TABLE file_changes ADD COLUMN exported_symbols TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(exported_symbols));
+ALTER TABLE file_changes ADD COLUMN imports TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(imports));
+ALTER TABLE file_changes ADD COLUMN source TEXT;
+ALTER TABLE agent_messages ADD COLUMN author_user_id TEXT;
+ALTER TABLE agent_messages ADD COLUMN files TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(files));
+ALTER TABLE agent_messages ADD COLUMN task_id TEXT;
+ALTER TABLE agent_messages ADD COLUMN source_event_id TEXT;
+CREATE INDEX agent_messages_to ON agent_messages(to_agent_id, created_at);
+ALTER TABLE file_locks ADD COLUMN lock_id TEXT;
+ALTER TABLE file_locks ADD COLUMN holder_agent_id TEXT;
+ALTER TABLE file_locks ADD COLUMN reason TEXT;
+CREATE INDEX file_locks_path ON file_locks(path, state);
+CREATE INDEX file_locks_lock ON file_locks(lock_id);
+ALTER TABLE conflicts ADD COLUMN conflict_key TEXT;
+ALTER TABLE conflicts ADD COLUMN symbols TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(symbols));
+ALTER TABLE conflicts ADD COLUMN change_event_ids TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(change_event_ids));
+ALTER TABLE conflicts ADD COLUMN resolved_at TEXT;
+CREATE INDEX conflicts_key ON conflicts(conflict_key, status);
+ALTER TABLE work_updates ADD COLUMN flags TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(flags));
+ALTER TABLE work_updates ADD COLUMN retracted_at TEXT;
+CREATE INDEX work_updates_author ON work_updates(author_user_id, status, published_at);
+CREATE INDEX task_dependencies_on ON task_dependencies(depends_on_task_id);
+-- Local only: what each session has already been told (messages, conflicts, dependency notices), so it is told once.
+CREATE TABLE session_notices (
+  session_id    TEXT NOT NULL,
+  project_id    TEXT NOT NULL,
+  kind          TEXT NOT NULL,
+  ref           TEXT NOT NULL,
+  delivered_at  TEXT NOT NULL,
+  PRIMARY KEY (session_id, kind, ref)
+);
+`,
+  },
 ];

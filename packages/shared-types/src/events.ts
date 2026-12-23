@@ -13,6 +13,28 @@ const RelPath = z
     message: 'must be a repository-relative path without ..',
   });
 const Sha256 = z.string().regex(/^[0-9a-f]{64}$/);
+const CommitSha = z.string().regex(/^[0-9a-f]{40,64}$/);
+const Hunk = z.strictObject({ a: z.int().min(0), al: z.int().min(0), b: z.int().min(0), bl: z.int().min(0) });
+const UpdateFile = z.strictObject({
+  path: RelPath,
+  change: z.enum(['added', 'modified', 'deleted', 'renamed']),
+  added: z.int().min(0),
+  removed: z.int().min(0),
+  symbols: z.array(z.string().max(200)).max(50),
+});
+const UpdateItem = z.strictObject({
+  asked: z.string().max(4000).nullable(),
+  result: z.string().max(600).nullable(),
+  files: z.array(UpdateFile).max(100),
+  checks: z.array(z.strictObject({
+    kind: z.enum(['commit', 'test']),
+    ref: z.string().min(1).max(300),
+    passed: z.boolean().nullable(),
+    commit: CommitSha.nullable(),
+  })).max(50),
+});
+/** Limits from §20.6: at most 50 items and 32 KiB serialized. */
+export const UPDATE_MAX_BYTES = 32 * 1024;
 
 
 export const EVENT_SCHEMAS = {
@@ -132,6 +154,84 @@ export const EVENT_SCHEMAS = {
     symbols: z.array(z.string().max(200)).max(200),
     branch: z.string().max(255).nullable(),
   }),
+  // ── Phase 5: collaboration (§10, §20) ────────────────────────────────
+  /** Adds line hunks, changed exported symbols and resolved imports (names and paths only, never code). */
+  'file.changed@3': z.strictObject({
+    path: RelPath,
+    change_type: z.enum(['added', 'modified', 'deleted', 'renamed']),
+    before_hash: Sha256.nullable(),
+    after_hash: Sha256.nullable(),
+    lines_added: z.int().min(0),
+    lines_removed: z.int().min(0),
+    symbols: z.array(z.string().max(200)).max(200),
+    branch: z.string().max(255).nullable(),
+    /** Changed line ranges: `a`/`al` in the file before, `b`/`bl` after (1-based). */
+    hunks: z.array(Hunk).max(200),
+    exported_symbols: z.array(z.string().max(200)).max(200),
+    imports: z.array(z.strictObject({ path: RelPath, names: z.array(z.string().max(200)).max(100) })).max(100),
+  }),
+  'task.started@2': z.strictObject({
+    task_id: z.uuid(),
+    title: z.string().min(1).max(200),
+    description: z.string().max(2000).nullable(),
+    files: z.array(RelPath).max(50),
+    depends_on: z.array(z.uuid()).max(20),
+  }),
+  /** Agent-to-agent message. Always UNVERIFIED (UNTRUSTED if flagged); never instructions for the receiver. */
+  'message.sent@1': z.strictObject({
+    message_id: z.uuid(),
+    to_agent_id: z.uuid().nullable(),
+    kind: z.enum(['direct', 'announcement', 'review_request', 'blocker', 'dependency']),
+    body: z.string().min(1).max(2000),
+    files: z.array(RelPath).max(50),
+    task_id: z.uuid().nullable(),
+  }),
+  'lock.acquired@1': z.strictObject({
+    lock_id: z.uuid(),
+    paths: z.array(RelPath).min(1).max(20),
+    branch: z.string().max(255).nullable(),
+    expires_at: z.iso.datetime(),
+    reason: z.string().max(500),
+  }),
+  'lock.released@1': z.strictObject({
+    lock_id: z.uuid(),
+    reason: z.enum(['released', 'expired', 'session_ended', 'broken']),
+  }),
+  /** Emitted only by DevSync's conflict engine. */
+  'conflict.detected@1': z.strictObject({
+    conflict_id: z.uuid(),
+    type: z.enum(['file', 'function', 'dependency']),
+    severity: z.enum(['low', 'medium', 'high']),
+    key: z.string().min(1).max(500),
+    description: z.string().min(1).max(1000),
+    paths: z.array(RelPath).min(1).max(20),
+    symbols: z.array(z.string().max(200)).max(50),
+    session_ids: z.array(z.uuid()).min(2).max(10),
+    change_event_ids: z.array(z.uuid()).max(20),
+  }),
+  'conflict.resolved@1': z.strictObject({
+    conflict_id: z.uuid(),
+    status: z.enum(['acknowledged', 'resolved', 'dismissed']),
+    resolution: z.string().max(1000).nullable(),
+  }),
+  /** A Work Update a person reviewed and published (§20.6). Never holds code. */
+  'update.published@1': z.strictObject({
+    update_id: z.uuid(),
+    headline: z.string().min(1).max(200),
+    range: z.strictObject({ from: z.iso.datetime().nullable(), to: z.iso.datetime() }),
+    branch: z.string().max(255).nullable(),
+    commits: z.strictObject({ from: CommitSha.nullable(), to: CommitSha.nullable() }),
+    include_prompts: z.boolean(),
+    items: z.array(UpdateItem).max(50),
+    summary: z.strictObject({
+      files: z.array(UpdateFile).max(200),
+      tasks_done: z.array(z.string().max(300)).max(50),
+      tasks_open: z.array(z.string().max(300)).max(50),
+      blockers: z.array(z.string().max(500)).max(50),
+    }),
+    note: z.string().max(2000).nullable(),
+  }),
+  'update.retracted@1': z.strictObject({ update_id: z.uuid() }),
 } as const;
 
 export type EventType = keyof typeof EVENT_SCHEMAS;
@@ -163,6 +263,14 @@ const UPCASTERS: Partial<Record<EventType, { to: EventType; up: (p: never) => un
       symbols: [],
       branch: null,
     }),
+  },
+  'file.changed@2': {
+    to: 'file.changed@3',
+    up: (p: EventPayload<'file.changed@2'>): EventPayload<'file.changed@3'> => ({ ...p, hunks: [], exported_symbols: [], imports: [] }),
+  },
+  'task.started@1': {
+    to: 'task.started@2',
+    up: (p: EventPayload<'task.started@1'>): EventPayload<'task.started@2'> => ({ ...p, depends_on: [] }),
   },
 };
 

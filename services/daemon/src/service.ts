@@ -1,10 +1,10 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, isAbsolute, join } from 'node:path';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 import { authorize, type Action, type UserPrincipal } from '@devsync/authorization';
 import { DevSyncError, notFound, sha256Hex, uuidv7, type Logger } from '@devsync/core';
 import { generateAgreementKeyPair, generateSigningKeyPair, sign } from '@devsync/crypto';
 import {
-  ALL_PROJECTIONS, ActivityStore, ControlStore, EventStore, KnowledgeStore, ProjectionRunner, openProjectDb, queryFileChanges, type Db, type LocalIdentity,
+  ALL_PROJECTIONS, ActivityStore, CollabStore, ControlStore, EventStore, KnowledgeStore, ProjectionRunner, openProjectDb, queryFileChanges, type Db, type LocalIdentity,
   type MemberEntry, type ProjectBinding,
 } from '@devsync/db-local';
 import {
@@ -14,8 +14,14 @@ import {
 import { z } from 'zod';
 import { ClaudeIntegration, within, type ProjectAccess } from './claude/integration.js';
 import { CloudClient, cloudFetch, validateCloudUrl } from './cloud-client.js';
+import { currentBranch, fileChangedPayload, repoRelative, type ObservedChange } from './claude/files.js';
+import { Names } from './claude/views.js';
+import { collabProjection } from './collab/projection.js';
+import { CollabService } from './collab/service.js';
 import { knowledgeProjection } from './knowledge/projection.js';
 import { KnowledgeService } from './knowledge/service.js';
+import { UpdateService, draftText, parseDraftText } from './updates/service.js';
+import { RepoWatcher } from './watcher.js';
 import { projectDbPath, type DaemonPaths } from './paths.js';
 import { repoFingerprint } from './repo.js';
 import { FileSecretStore, type SecretStore } from './secrets.js';
@@ -42,14 +48,18 @@ interface OpenProject {
   projections: ProjectionRunner;
   activity: ActivityStore;
   knowledge: KnowledgeStore;
+  collab: CollabStore;
 }
 
 function openHandles(db: Db, deviceId: string): OpenProject {
   return {
-    db, events: new EventStore(db, deviceId), projections: new ProjectionRunner(db, [...ALL_PROJECTIONS, knowledgeProjection]),
-    activity: new ActivityStore(db), knowledge: new KnowledgeStore(db),
+    db, events: new EventStore(db, deviceId), projections: new ProjectionRunner(db, [...ALL_PROJECTIONS, knowledgeProjection, collabProjection]),
+    activity: new ActivityStore(db), knowledge: new KnowledgeStore(db), collab: new CollabStore(db),
   };
 }
+
+/** An editor save is attributed to the person for this long (the watcher sees the file change shortly after). */
+const EDITOR_SAVE_MS = 10_000;
 
 const ProjectId = z.strictObject({ projectId: z.uuid() });
 const SettingsUpdate = z.strictObject({
@@ -60,6 +70,17 @@ const SettingsUpdate = z.strictObject({
   promptRetentionDays: z.int().min(0).max(365).optional(),
 });
 const DecideParams = z.strictObject({ projectId: z.uuid(), ref: z.string().min(4).max(64), verdict: z.enum(['approved', 'rejected']) });
+const UpdatePublishParams = z.strictObject({
+  projectId: z.uuid(),
+  /** The edited draft text (from $EDITOR); without it the draft is published as built. */
+  text: z.string().max(256 * 1024).optional(),
+});
+const UpdateRefParams = z.strictObject({ projectId: z.uuid(), ref: z.string().min(4).max(64) });
+const SinceParams = z.strictObject({ projectId: z.uuid(), since: z.iso.datetime({ offset: true }).optional() });
+const ConflictResolveParams = z.strictObject({
+  projectId: z.uuid(), ref: z.string().min(4).max(64), status: z.enum(['resolved', 'dismissed', 'acknowledged']), note: z.string().max(1000).optional(),
+});
+const EditorSavedParams = z.strictObject({ path: z.string().min(1).max(4096) });
 const DecisionListParams = z.strictObject({ projectId: z.uuid(), status: z.enum(['proposed', 'approved', 'rejected', 'superseded']).optional() });
 
 interface PendingLogin {
@@ -95,6 +116,10 @@ export class DaemonService implements ProjectAccess {
   private readonly control: ControlStore;
   readonly claude: ClaudeIntegration;
   readonly knowledge: KnowledgeService;
+  readonly collab: CollabService;
+  readonly updates: UpdateService;
+  readonly watcher: RepoWatcher | null;
+  private readonly editorSaves = new Map<string, number>();
   private sweeper: NodeJS.Timeout | null = null;
   private readonly secrets: SecretStore;
   private readonly open = new Map<string, OpenProject>();
@@ -106,7 +131,7 @@ export class DaemonService implements ProjectAccess {
   constructor(
     private readonly paths: DaemonPaths,
     private readonly log: Logger,
-    opts: { secrets?: SecretStore } = {},
+    opts: { secrets?: SecretStore; watch?: boolean } = {},
   ) {
     this.control = ControlStore.open(paths.controlDb);
     this.secrets = opts.secrets ?? new FileSecretStore(paths.credentials);
@@ -114,6 +139,17 @@ export class DaemonService implements ProjectAccess {
       openProject: (id) => this.handle(id), binding: (id) => this.control.getBinding(id), settings: (id) => this.settings(id),
       signingKey: () => this.signingKey(), log,
     });
+    this.collab = new CollabService({ openProject: (id) => this.handle(id), knowledge: this.knowledge, log });
+    this.updates = new UpdateService({ openProject: (id) => this.handle(id), binding: (id) => this.control.getBinding(id), log });
+    this.watcher = opts.watch
+      ? new RepoWatcher({
+        agentBusy: (id) => this.claude.busy(id),
+        editorSaved: (id, path) => (this.editorSaves.get(`${id}:${path}`) ?? 0) > Date.now() - EDITOR_SAVE_MS,
+        recordChanges: (id, changes, actor) => this.recordWatched(id, changes, actor),
+        recordCommits: (id, commits) => this.recordWatchedCommits(id, commits),
+        log,
+      })
+      : null;
     this.claude = new ClaudeIntegration(this, log);
     const identity = this.control.getIdentity();
     const creds = this.secrets.load();
@@ -124,6 +160,7 @@ export class DaemonService implements ProjectAccess {
       this.log.warn('cloud identity without credentials; signing out locally');
       this.control.clearIdentity();
     }
+    this.watchBound();
     this.sweep();
     this.sweeper = setInterval(() => this.sweep(), SWEEP_MS);
     this.sweeper.unref();
@@ -145,6 +182,7 @@ export class DaemonService implements ProjectAccess {
   close(): void {
     if (this.sweeper) clearInterval(this.sweeper);
     if (this.timer) clearInterval(this.timer);
+    this.watcher?.stopAll();
     this.closeProjects();
     this.control.close();
   }
@@ -215,6 +253,82 @@ export class DaemonService implements ProjectAccess {
       const { identity, principal } = this.principal();
       return this.knowledge.decide(projectId, { ...principal, deviceId: identity.deviceId }, ref, verdict);
     },
+    // ── Work Updates (§20): only the person at this machine publishes; CLI now, VS Code in Phase 6 ──
+    'update.draft': async (p) => {
+      const { projectId } = parse(ProjectId, p);
+      this.project(projectId, 'update.publish');
+      const { identity } = this.principal();
+      const draft = await this.updates.buildDraft(projectId, identity);
+      return { draft, text: draftText(draft) };
+    },
+    'update.publish': (p) => {
+      const { projectId, text } = parse(UpdatePublishParams, p);
+      this.project(projectId, 'update.publish');
+      const { identity, principal } = this.principal();
+      const edits = text === undefined ? null : parseDraftText(text);
+      if (text !== undefined && edits === null) throw new DevSyncError('invalid_input', 'The draft is empty; nothing was published');
+      return this.updates.publish(projectId, { ...principal, deviceId: identity.deviceId }, edits);
+    },
+    'update.discard': (p) => {
+      const { projectId } = parse(ProjectId, p);
+      this.project(projectId, 'project.read');
+      const { identity } = this.principal();
+      this.updates.discard(projectId, identity);
+      return { discarded: true };
+    },
+    'update.list': (p) => {
+      const { projectId } = parse(ProjectId, p);
+      this.project(projectId, 'project.read');
+      const names = this.control.members(projectId);
+      return this.updates.list(projectId, { limit: 50 }).map((u) => ({ ...u, author: names.find((m) => m.userId === u.author)?.displayName ?? u.author }));
+    },
+    'update.retract': (p) => {
+      const { projectId, ref } = parse(UpdateRefParams, p);
+      this.project(projectId, 'update.publish');
+      return this.updates.retract(projectId, this.principal().principal, ref);
+    },
+    // ── Collaboration, for people ──
+    'notifications.list': (p) => {
+      const { projectId, since } = parse(SinceParams, p);
+      this.project(projectId, 'project.read');
+      return this.collab.notifications(this.peopleView(projectId), since ?? new Date(Date.now() - 7 * 86_400_000).toISOString());
+    },
+    'conflict.list': (p) => {
+      const { projectId } = parse(ProjectId, p);
+      this.project(projectId, 'project.read');
+      return this.collab.listConflicts(projectId);
+    },
+    'conflict.resolve': (p) => {
+      const { projectId, ref, status, note } = parse(ConflictResolveParams, p);
+      this.project(projectId, 'project.read');
+      return this.collab.resolveConflict(projectId, this.principal().principal, ref, status, note ?? null);
+    },
+    'lock.list': (p) => {
+      const { projectId } = parse(ProjectId, p);
+      return this.project(projectId, 'project.read').collab.activeLocks(new Date().toISOString());
+    },
+    'lock.break': (p) => {
+      const { projectId, ref } = parse(UpdateRefParams, p);
+      this.project(projectId, 'project.read');
+      return this.collab.breakLock(projectId, this.principal().principal, ref);
+    },
+    /** The editor saved a file (VS Code extension): the watcher attributes the change to the person. */
+    'editor.saved': async (p) => {
+      const { path } = parse(EditorSavedParams, p);
+      // Match on the real path: the editor may report it through a symlink (on macOS, /var is /private/var).
+      let real = path;
+      try {
+        real = join(realpathSync(dirname(path)), basename(path));
+      } catch {
+        // The folder is gone: the path is used as given.
+      }
+      const b = this.bindingForPath(real);
+      if (!b) return { ok: false };
+      this.project(b.projectId, 'memory.write');
+      const rel = await repoRelative(b.repoRoot, b.repoRoot, real);
+      if (rel) this.editorSaves.set(`${b.projectId}:${rel}`, Date.now());
+      return { ok: rel !== null };
+    },
     'tasks.list': (p) => {
       const { projectId } = parse(ProjectId, p);
       return this.project(projectId, 'project.read').knowledge.tasks({ limit: 200 });
@@ -254,6 +368,7 @@ export class DaemonService implements ProjectAccess {
     this.timer = null;
     this.cloud = null;
     this.claude.reset();
+    this.watcher?.stopAll();
     this.closeProjects();
     this.secrets.clear();
     this.control.clearIdentity();
@@ -342,6 +457,7 @@ export class DaemonService implements ProjectAccess {
     const allowed = new Set(list.map((p) => p.id));
     for (const [id, proj] of this.open) {
       if (!allowed.has(id)) {
+        this.watcher?.stop(id);
         proj.db.close();
         this.open.delete(id);
       }
@@ -428,6 +544,7 @@ export class DaemonService implements ProjectAccess {
     const proj = openHandles(db, identity.deviceId);
     this.trustOwnKey(proj, identity);
     this.open.set(b.projectId, proj);
+    void this.watcher?.start(b.projectId, b.repoRoot);
     this.control.upsertMember(b.projectId, { userId: identity.userId, displayName: identity.displayName, email: identity.email, role: this.control.rolesFor(identity.userId).get(b.projectId) ?? 'OWNER' });
     return proj;
   }
@@ -491,6 +608,59 @@ export class DaemonService implements ProjectAccess {
     this.project(projectId, 'project.read');
     const { principal } = this.principal();
     return this.summary(projectId, principal.projectRoles.get(projectId));
+  }
+
+  // ── Watcher (human changes, Test 6) ──────────────────────────────────────────────────
+
+  private watchBound(): void {
+    if (!this.watcher || !this.control.getIdentity()) return;
+    for (const p of this.listProjectsSafe()) void this.watcher.start(p.projectId, p.repoRoot);
+  }
+
+  /** Start watching a project (if the watcher is on) and wait for its baseline. */
+  async watchProject(projectId: string): Promise<void> {
+    const b = this.control.getBinding(projectId);
+    if (this.watcher && b) await this.watcher.start(projectId, b.repoRoot);
+  }
+
+  private recordWatched(projectId: string, changes: ObservedChange[], actor: 'human' | 'unknown'): void {
+    const identity = this.control.getIdentity();
+    const b = this.control.getBinding(projectId);
+    if (!identity || !b || !authorize(this.principal().principal, 'memory.write', { projectId }).allowed) return;
+    void currentBranch(b.repoRoot).then((branch) => {
+      const proj = this.handle(projectId);
+      for (const c of changes.slice(0, 200)) {
+        proj.events.append({ type: 'file.changed@3', payload: fileChangedPayload(c, branch), source: 'watcher', actorType: actor, authorUserId: identity.userId });
+      }
+      proj.projections.catchUp();
+    }).catch((err: unknown) => this.log.warn({ err, projectId }, 'recording watched changes failed'));
+  }
+
+  private recordWatchedCommits(projectId: string, commits: Array<{ sha: string; parents: string[] }>): void {
+    const identity = this.control.getIdentity();
+    const b = this.control.getBinding(projectId);
+    if (!identity || !b || !authorize(this.principal().principal, 'memory.write', { projectId }).allowed) return;
+    void currentBranch(b.repoRoot).then((branch) => {
+      const proj = this.handle(projectId);
+      for (const c of commits.slice(0, 200)) {
+        proj.events.append({ type: 'git.committed@1', payload: { sha: c.sha, parents: c.parents.slice(0, 8), branch }, source: 'git', actorType: 'unknown', authorUserId: identity.userId });
+      }
+      proj.projections.catchUp();
+      this.knowledge.refreshSoon(projectId, identity.userId);
+    }).catch((err: unknown) => this.log.warn({ err, projectId }, 'recording watched commits failed'));
+  }
+
+  /** A view for people (CLI, extension): no Claude session. */
+  private peopleView(projectId: string) {
+    const { identity, principal } = this.principal();
+    const b = this.control.getBinding(projectId);
+    if (!b) throw notFound('Project');
+    const members = this.control.members(projectId);
+    if (!members.some((m) => m.userId === identity.userId)) members.push({ userId: identity.userId, displayName: identity.displayName, email: identity.email, role: '', active: true });
+    return {
+      projectId, projectName: b.name, activity: this.handle(projectId).activity, names: new Names(members), selfUserId: identity.userId,
+      role: principal.projectRoles.get(projectId) ?? 'VIEWER', session: null,
+    };
   }
 
   // ── Settings and keys ─────────────────────────────────────────────────────────────────

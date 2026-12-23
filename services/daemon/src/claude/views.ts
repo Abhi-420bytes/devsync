@@ -134,7 +134,7 @@ export function sessionStartPackage(v: ViewContext, source: string, knowledge: S
   const commits = v.activity.commits({ since: since(now, RECENT_MS), limit: 10 }).filter((c) => c.sessionId !== s?.id);
   const tests = v.activity.tests({ since: since(now, RECENT_MS), limit: 10 }).filter((t) => t.sessionId !== s?.id);
   sections.push({ title: 'Recent commits and test runs', lines: [...commits.slice(0, 5).map((c) => commitLine(c, v.names)), ...tests.slice(0, 5).map((t) => testLine(t, v.names))] });
-  for (const t of ['Unverified claims', 'Warnings']) {
+  for (const t of ['Team updates', 'Unverified claims', 'Conflicts', 'Messages from other agents', 'Dependencies', 'Warnings']) {
     const sec = k(t);
     if (sec) sections.push(sec);
   }
@@ -186,6 +186,8 @@ const pathHasWord = (path: string, w: string) => path.toLowerCase().replace(/[^a
 
 export interface HistoryQuery {
   question: string;
+  /** Matching Work Update items (§20.7), computed by the Update service; they come first. */
+  updateLines?: string[] | undefined;
   developers?: MemberEntry[] | undefined;
   path?: string | undefined;
   since?: string | undefined;
@@ -223,12 +225,13 @@ export function historyLines(v: ViewContext, q: HistoryQuery): string[] {
 }
 
 /** UserPromptSubmit package: only for questions about past work or teammates; otherwise nothing is injected. */
-export function promptPackage(v: ViewContext, prompt: string): string | null {
+export function promptPackage(v: ViewContext, prompt: string, updateLines: (developers: MemberEntry[] | undefined) => string[] = () => []): string | null {
   const mentioned = v.names.mentionedIn(prompt, v.selfUserId);
   const terms = questionTerms(prompt);
   const question = isHistoryQuestion(prompt);
   if (!question && mentioned.length === 0) return null;
-  const lines = historyLines(v, { question: prompt, developers: mentioned.length ? mentioned : undefined, limit: 15 });
+  const developers = mentioned.length ? mentioned : undefined;
+  const lines = [...updateLines(developers), ...historyLines(v, { question: prompt, developers, limit: 15 })];
   const scopeWho = mentioned.length ? mentioned.map((m) => v.names.of(m.userId)).join(', ') : 'the team';
   const body = lines.length
     ? lines
@@ -322,7 +325,7 @@ export function teamHistoryView(v: ViewContext, q: HistoryQuery & { developerRef
   let lines: string[];
   if (q.developerRef && !q.developers?.length) lines = ['- DevSync has no developer matching that name in this project, so it has no record of their work.'];
   else {
-    lines = historyLines(v, q);
+    lines = [...(q.updateLines ?? []), ...historyLines(v, q)];
     if (!lines.length) lines = ['- DevSync has no record matching this question. Say so in your answer rather than guessing who did it.'];
   }
   return renderReference(
@@ -334,7 +337,7 @@ export function teamHistoryView(v: ViewContext, q: HistoryQuery & { developerRef
   ).text;
 }
 
-export function conflictsView(v: ViewContext, files: string[] | undefined): string {
+export function conflictsView(v: ViewContext, files: string[] | undefined, extra: Section[] = []): string {
   const now = v.now ?? new Date();
   const s = v.session;
   const mine = files?.map((f) => f.replace(/^\.\//, '')) ?? (s ? [...new Set(v.activity.changes({ sessionId: s.id, since: since(now, LIVE_MS), limit: 200 }).map((c) => c.path))] : []);
@@ -346,7 +349,7 @@ export function conflictsView(v: ViewContext, files: string[] | undefined): stri
   return renderReference(
     {
       project: v.projectName, scope: 'conflict check', generatedAt: now.toISOString(),
-      sections: [{ title: 'Overlapping work (last 2 hours)', lines: lines.length ? lines : [mine.length ? `- No other agent changed ${mine.length} file(s) checked in the last 2 hours.` : '- No files to check: pass the files you plan to edit.'] }],
+      sections: [...extra, { title: 'Overlapping work (last 2 hours)', lines: lines.length ? lines : [mine.length ? `- No other agent changed ${mine.length} file(s) checked in the last 2 hours.` : '- No files to check: pass the files you plan to edit.'] }],
     },
     TOOL_CHARS,
   ).text;

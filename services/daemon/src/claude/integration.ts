@@ -4,16 +4,19 @@ import { realpath, stat } from 'node:fs/promises';
 import { sep } from 'node:path';
 import { authorize, type Action, type AgentPrincipal, type UserPrincipal } from '@devsync/authorization';
 import { DevSyncError, notFound, redactString, type Logger } from '@devsync/core';
-import { renderReference } from '@devsync/context-firewall';
-import type { ActivityStore, AgentRow, EventStore, KnowledgeStore, LocalIdentity, MemberEntry, ProjectBinding, ProjectionRunner, SessionRow } from '@devsync/db-local';
+import { renderReference, type Section } from '@devsync/context-firewall';
+import type { ActivityStore, AgentRow, CollabStore, EventStore, KnowledgeStore, LocalIdentity, MemberEntry, ProjectBinding, ProjectionRunner, SessionRow } from '@devsync/db-local';
 import {
   HookEventParams, HookInputSchemas, MAX_HOOK_CONTEXT_CHARS, MCP_TOOLS, MCP_TOOL_ALIASES, McpAttachParams, McpCallParams, enabledMcpTools, isMcpToolName,
-  type EventPayload, type EventType, type HookEventName, type HookInput, type HookResult, type McpToolName, type ProjectSettings,
+  type EventPayload, type EventType, type HookEventName, type HookInput, type HookResult, type McpToolName, type ProjectSettings, type StoredEvent,
 } from '@devsync/shared-types';
+import { MESSAGE_NOTE, type CollabService } from '../collab/service.js';
 import type { KnowledgeService, Viewer } from '../knowledge/service.js';
+import type { UpdateService } from '../updates/service.js';
+import type { RepoWatcher } from '../watcher.js';
 import type { z } from 'zod';
 import {
-  ABSENT, commitsBetween, currentBranch, describeChange, diffSinceSnapshot, isTestCommand, readState, repoRelative, snapshotRepo,
+  ABSENT, commitsBetween, currentBranch, describeChange, diffSinceSnapshot, fileChangedPayload, isTestCommand, readState, repoRelative, snapshotRepo,
   type FileState, type ObservedChange, type RepoSnapshot,
 } from './files.js';
 import {
@@ -27,10 +30,14 @@ export interface ProjectAccess {
   userPrincipal(): UserPrincipal | null;
   bindingForPath(path: string): ProjectBinding | null;
   bindingForProject(projectId: string): ProjectBinding | null;
-  openProject(projectId: string): { events: EventStore; projections: ProjectionRunner; activity: ActivityStore; knowledge: KnowledgeStore };
+  openProject(projectId: string): { events: EventStore; projections: ProjectionRunner; activity: ActivityStore; knowledge: KnowledgeStore; collab: CollabStore };
   members(projectId: string): MemberEntry[];
   settings(projectId: string): ProjectSettings;
   readonly knowledge: KnowledgeService;
+  readonly collab: CollabService;
+  readonly updates: UpdateService;
+  /** Null when the daemon runs without watching repositories. */
+  readonly watcher: RepoWatcher | null;
 }
 
 /** Which permission each MCP tool needs, checked for the agent on every call (§10). */
@@ -39,6 +46,9 @@ const TOOL_ACTION: Readonly<Record<McpToolName, Action>> = {
   ask_team_history: 'project.read', check_conflicts: 'project.read', get_relevant_context: 'memory.read', search_project_memory: 'memory.read',
   get_approved_decisions: 'project.read', get_decision_history: 'project.read', get_active_tasks: 'project.read', report_task_started: 'task.create',
   update_task_status: 'task.update', report_task_completed: 'task.update', record_decision: 'decision.propose',
+  report_blocker: 'task.update', get_active_dependencies: 'project.read', send_agent_message: 'message.send', broadcast_project_event: 'message.send',
+  request_agent_review: 'message.send', get_agent_messages: 'message.read', request_file_lock: 'lock.acquire', release_file_lock: 'lock.release_own',
+  get_file_lock_status: 'project.read', get_team_updates: 'project.read', draft_work_update: 'memory.write',
 };
 /** How long SessionStart waits for a fact refresh before answering with what is already known. */
 const FACT_WAIT_MS = 400;
@@ -137,6 +147,8 @@ export class ClaudeIntegration {
     const binding = this.access.bindingForPath(real);
     if (!binding) return null;
     if (!authorize(user, action, { projectId: binding.projectId }).allowed) return null;
+    // Apply events that arrived by other routes (sync, the watcher) before reading project state. Cheap when nothing is new.
+    this.access.openProject(binding.projectId).projections.catchUp();
     return { binding, identity, user, role: user.projectRoles.get(binding.projectId) ?? 'VIEWER' };
   }
 
@@ -171,18 +183,37 @@ export class ClaudeIntegration {
     const refresh = this.access.knowledge.refreshFacts(r.binding.projectId, r.identity.userId).catch(() => undefined);
     await Promise.race([refresh, new Promise((res) => setTimeout(res, FACT_WAIT_MS).unref())]);
     const v = this.view(r, session);
-    return sessionStartPackage(v, source, this.access.knowledge.sessionSections(this.viewer(v)));
+    const sections = this.access.knowledge.sessionSections(this.viewer(v));
+    const updates = await this.access.updates.sessionSection(v).catch((err: unknown) => {
+      this.log.warn({ err }, 'team updates section failed');
+      return null;
+    });
+    if (updates) sections.push(updates);
+    sections.push(...this.access.collab.noticeSections(v));
+    return sessionStartPackage(v, source, sections);
   }
 
   /** UserPromptSubmit: team history for questions about past work, otherwise knowledge relevant to the request (if any clears the gate). */
   private promptContext(r: Resolved, session: SessionRow, prompt: string): string | null {
     const v = this.view(r, session);
-    const history = promptPackage(v, prompt);
-    if (history || isHistoryQuestion(prompt)) return history;
+    // Told once per session: teammates' new Updates, messages to this agent, its conflicts and dependencies (§20.4).
+    const notices: Section[] = [];
+    const update = this.access.updates.noticeSection(v);
+    if (update) notices.push(update);
+    notices.push(...this.access.collab.noticeSections(v));
+    const noticeText = notices.length ? renderReference({ project: v.projectName, scope: 'news since your last prompt', note: MESSAGE_NOTE, sections: notices }, 4000).text : null;
+    const history = promptPackage(v, prompt, (developers) => this.access.updates.historyLines(v, { question: prompt, developers }));
+    if (history || isHistoryQuestion(prompt)) return [noticeText, history].filter(Boolean).join('\n') || null;
     const files = questionTerms(prompt).paths;
     const sections = this.access.knowledge.relevantSections(this.viewer(v), prompt, files, PROMPT_KNOWLEDGE_TOKENS);
-    if (sections.every((s) => s.lines.length === 0)) return null;
-    return renderReference({ project: v.projectName, scope: 'your request', sections }, MAX_HOOK_CONTEXT_CHARS).text;
+    const knowledge = sections.every((s) => s.lines.length === 0) ? null : renderReference({ project: v.projectName, scope: 'your request', sections }, MAX_HOOK_CONTEXT_CHARS - 4000).text;
+    return [noticeText, knowledge].filter(Boolean).join('\n') || null;
+  }
+
+  /** True while an agent tool is running in the project (the watcher waits, so agent edits are never attributed to people). */
+  busy(projectId: string): boolean {
+    for (const l of this.live.values()) if (l.projectId === projectId && l.pending.size > 0) return true;
+    return false;
   }
 
   // ── Sessions ──────────────────────────────────────────────────────────────────────────
@@ -242,10 +273,11 @@ export class ClaudeIntegration {
     return sub;
   }
 
-  private append<T extends EventType>(r: Resolved, who: { agent: AgentRow; session: SessionRow }, type: T, payload: EventPayload<T>): void {
+  private append<T extends EventType>(r: Resolved, who: { agent: AgentRow; session: SessionRow }, type: T, payload: EventPayload<T>): StoredEvent {
     const proj = this.access.openProject(r.binding.projectId);
-    proj.events.append({ type, payload, source: 'hook', actorType: 'agent', authorUserId: r.identity.userId, agentId: who.agent.id, sessionId: who.session.id });
+    const e = proj.events.append({ type, payload, source: 'hook', actorType: 'agent', authorUserId: r.identity.userId, agentId: who.agent.id, sessionId: who.session.id });
     proj.projections.catchUp();
+    return e;
   }
 
   private sweepPending(live: Live): void {
@@ -324,7 +356,12 @@ export class ClaudeIntegration {
         } else if (FILE_TOOLS.has(i.tool_name)) {
           const file = i.tool_input?.file_path ?? i.tool_input?.notebook_path;
           const path = file ? await repoRelative(live.repoRoot, i.cwd, file) : null;
-          if (path) live.pending.set(key, { kind: 'file', path, before: await readState(`${live.repoRoot}/${path}`), at: Date.now() });
+          if (path) {
+            live.pending.set(key, { kind: 'file', path, before: await readState(`${live.repoRoot}/${path}`), at: Date.now() });
+            // A file another session locked: ask the person before the edit (never deny on our own).
+            const lock = this.access.collab.lockedByOther(live.projectId, live.session.id, path);
+            if (lock) return { permissionDecision: 'ask', permissionDecisionReason: `DevSync: ${this.access.collab.lockWarning(this.view(r, live.session), lock)}` };
+          }
         }
         return {};
       }
@@ -378,7 +415,7 @@ export class ClaudeIntegration {
       if (path) {
         // Verified on disk: only a change DevSync can see in the file is recorded, whatever the tool reported.
         const before = pending?.kind === 'file' ? pending.before : ABSENT;
-        const c = describeChange(path, before, await readState(`${live.repoRoot}/${path}`));
+        const c = describeChange(path, before, await readState(`${live.repoRoot}/${path}`), live.repoRoot);
         // Without the PreToolUse snapshot the earlier state is unknown: record that the file changed, without line counts.
         if (c && pending) changed.push(c);
         else if (c && c.afterHash) changed.push({ ...c, changeType: 'modified', beforeHash: null, added: 0, removed: 0 });
@@ -390,6 +427,7 @@ export class ClaudeIntegration {
         for (const c of await commitsBetween(live.repoRoot, pending.snap.head, diff.head)) {
           this.append(r, who, 'git.committed@1', { sha: c.sha, parents: c.parents.slice(0, 8), branch });
         }
+        this.access.watcher?.noteHead(live.projectId, diff.head);
         this.access.knowledge.refreshSoon(live.projectId, r.identity.userId);
       }
       const command = i.tool_input?.command ?? '';
@@ -400,16 +438,24 @@ export class ClaudeIntegration {
       }
     }
 
+    const recorded: Array<{ eventId: string; change: ObservedChange }> = [];
     for (const c of changed.slice(0, 200)) {
-      this.append(r, who, 'file.changed@2', {
-        path: c.path, change_type: c.changeType, before_hash: c.beforeHash, after_hash: c.afterHash, lines_added: c.added, lines_removed: c.removed, symbols: [], branch,
-      });
+      const e = this.append(r, who, 'file.changed@3', fileChangedPayload(c, branch));
+      recorded.push({ eventId: e.eventId, change: c });
+      // Tell the watcher, so this agent change is not recorded again as a person's.
+      if (this.access.watcher) this.access.watcher.note(live.projectId, c.path, await readState(`${live.repoRoot}/${c.path}`));
     }
     if (event === 'PostToolUseFailure') {
       this.append(r, who, 'tool.failed@1', { tool_name: i.tool_name.slice(0, 200), error_class: i.is_interrupt ? 'interrupted' : i.tool_name === 'Bash' ? 'command_failed' : 'error' });
     }
-    if (changed.length === 0 || !this.allowed(live, 'project.read')) return {};
-    const warning = overlapWarnings(this.view(r, live.session), changed.map((c) => c.path));
+    if (!this.allowed(live, 'project.read')) return {};
+    const v = this.view(r, live.session);
+    const conflicts = [...this.access.collab.detect(v, live.session, recorded), ...this.access.collab.pendingConflictLines(v)];
+    if (conflicts.length) {
+      return { additionalContext: renderReference({ project: v.projectName, scope: 'conflicts', sections: [{ title: 'Warnings', lines: conflicts }] }, 3000).text };
+    }
+    if (changed.length === 0) return {};
+    const warning = overlapWarnings(v, changed.map((c) => c.path));
     return warning ? { additionalContext: warning } : {};
   }
 
@@ -431,6 +477,7 @@ export class ClaudeIntegration {
     if (!agent) return {};
     proj.activity.setStatus(row.id, 'completed');
     if (live) proj.activity.addSummary(row.id, this.extractiveSummary(live));
+    this.access.collab.releaseSessionLocks(r.binding.projectId, row);
     this.append(r, { agent, session: row }, 'session.ended@1', { claude_session_id: i.session_id, ...(i.reason ? { reason: i.reason.slice(0, 100) } : {}) });
     this.live.delete(i.session_id);
     for (const m of this.mcp.values()) if (m.sessionId === row.id) m.sessionId = null;
@@ -464,6 +511,8 @@ export class ClaudeIntegration {
         const { activity } = this.access.openProject(id);
         activity.expireSilent(SILENT_SESSION_MS);
         activity.purgeExpired();
+        const identity = this.access.identity();
+        if (identity) this.access.collab.expireLocks(id, identity.userId);
       } catch (err) {
         this.log.debug({ err, projectId: id }, 'sweep skipped a project');
       }
@@ -534,6 +583,7 @@ export class ClaudeIntegration {
       throw new DevSyncError('forbidden', `The ${name} tool is not enabled for this project (an OWNER or ADMIN can opt in)`);
     }
     const proj = this.access.openProject(m.projectId);
+    proj.projections.catchUp();
     const session = this.mcpSession(m, proj.activity);
     // Every MCP caller is an agent: agent limits apply even when the session can't be identified.
     const principal: AgentPrincipal = { kind: 'agent', agentId: session?.agentId ?? 'unattributed', sessionId: session?.id ?? 'unattributed', onBehalfOf: user };
@@ -546,14 +596,15 @@ export class ClaudeIntegration {
     if (!projectBinding) throw notFound('Project');
     const v = this.view({ binding: projectBinding, identity, user, role }, session);
     const actor = { projectId: m.projectId, userId: identity.userId, agentId: session?.agentId ?? null, sessionId: session?.id ?? null };
-    return { text: this.runTool(name, v, actor, parse(MCP_TOOLS[name].input, p.args) as Record<string, unknown>) };
+    return { text: await this.runTool(name, v, actor, parse(MCP_TOOLS[name].input, p.args) as Record<string, unknown>, identity) };
   }
 
-  private runTool(name: McpToolName, v: ViewContext, actor: { projectId: string; userId: string; agentId: string | null; sessionId: string | null }, args: Record<string, unknown>): string {
+  private async runTool(name: McpToolName, v: ViewContext, actor: { projectId: string; userId: string; agentId: string | null; sessionId: string | null }, args: Record<string, unknown>, identity: LocalIdentity): Promise<string> {
     const a = args as Record<string, string | number | string[] | undefined>;
     const str = (k: string) => a[k] as string | undefined;
     const limit = typeof a['limit'] === 'number' ? a['limit'] : 20;
     const k = this.access.knowledge;
+    const c = this.access.collab;
     switch (name) {
       case 'get_project_overview':
         return overviewView(v);
@@ -567,12 +618,19 @@ export class ClaudeIntegration {
         const ref = str('developer_ref');
         const question = str('question') ?? '';
         const developers = ref ? v.names.resolve(ref) : v.names.mentionedIn(question, v.selfUserId);
+        const devs = developers.length ? developers : undefined;
+        const updateLines = ref && !devs ? [] : this.access.updates.historyLines(v, { question, developers: devs, path: str('path'), since: str('since'), until: str('until') });
         return teamHistoryView(v, {
-          question, developerRef: ref, developers: developers.length ? developers : undefined, path: str('path'), since: str('since'), until: str('until'), limit,
+          question, developerRef: ref, developers: devs, path: str('path'), since: str('since'), until: str('until'), limit, updateLines,
         });
       }
-      case 'check_conflicts':
-        return conflictsView(v, a['files'] as string[] | undefined);
+      case 'check_conflicts': {
+        const files = a['files'] as string[] | undefined;
+        const open = c.conflictLines(v, v.session?.id ?? null, files?.map((f) => f.replace(/^\.\//, '')));
+        const locks = files ? this.access.openProject(v.projectId).collab.activeLocks(new Date().toISOString(), files.map((f) => f.replace(/^\.\//, '')))
+          .filter((l) => l.holderSessionId !== v.session?.id).map((l) => `- ${c.lockWarning(v, l)}`) : [];
+        return conflictsView(v, files, [{ title: 'Open conflicts', lines: open }, { title: 'Locked files', lines: locks }]);
+      }
       case 'get_relevant_context':
         return k.relevantContextView(this.viewer(v), { task: str('task') ?? '', files: a['files'] as string[] | undefined, max_tokens: a['max_tokens'] as number | undefined });
       case 'search_project_memory':
@@ -591,6 +649,32 @@ export class ClaudeIntegration {
         return k.reportTaskCompleted(actor, args as Parameters<KnowledgeService['reportTaskCompleted']>[1]);
       case 'record_decision':
         return k.recordDecision(actor, args as Parameters<KnowledgeService['recordDecision']>[1]);
+      case 'report_blocker':
+        return c.reportBlocker(actor, args as Parameters<CollabService['reportBlocker']>[1]);
+      case 'get_active_dependencies':
+        return c.dependenciesView(v, args as Parameters<CollabService['dependenciesView']>[1]);
+      case 'send_agent_message':
+        return c.sendMessage(actor, args as Parameters<CollabService['sendMessage']>[1]);
+      case 'broadcast_project_event':
+        return c.broadcast(actor, args as Parameters<CollabService['broadcast']>[1]);
+      case 'request_agent_review':
+        return c.requestReview(actor, args as Parameters<CollabService['requestReview']>[1]);
+      case 'get_agent_messages':
+        return c.messagesView(v, args as Parameters<CollabService['messagesView']>[1]);
+      case 'request_file_lock':
+        return c.requestLock(v, actor, args as Parameters<CollabService['requestLock']>[2]);
+      case 'release_file_lock':
+        return c.releaseLock(actor, args as Parameters<CollabService['releaseLock']>[1]);
+      case 'get_file_lock_status':
+        return c.lockStatusView(v, a['paths'] as string[] | undefined);
+      case 'get_team_updates': {
+        const ref = str('developer_ref');
+        const developers = ref ? v.names.resolve(ref) : undefined;
+        return this.access.updates.teamUpdatesView(v, { since: str('since'), developers, developerRef: ref, limit: a['limit'] as number | undefined });
+      }
+      case 'draft_work_update':
+        // Only the author's own draft on this device; the agent can never publish it.
+        return this.access.updates.agentDraft(v.projectId, { userId: identity.userId, deviceId: identity.deviceId }, args as Parameters<UpdateService['agentDraft']>[2]);
     }
   }
 }

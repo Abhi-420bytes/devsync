@@ -121,7 +121,7 @@ export class KnowledgeService {
 
   // ── Tasks (agents, via MCP) ───────────────────────────────────────────────────────────
 
-  private resolveTask(knowledge: KnowledgeStore, ref: string): TaskRow {
+  resolveTask(knowledge: KnowledgeStore, ref: string): TaskRow {
     const m = TASK_REF.exec(ref.trim());
     if (!m?.[1]) throw new DevSyncError('invalid_input', 'task_ref must be a task reference like T-1a2b3c4d');
     const needle = m[1].toLowerCase().replace(/-/g, '');
@@ -130,11 +130,17 @@ export class KnowledgeService {
     return hits[0];
   }
 
-  reportTaskStarted(a: Actor, args: { title: string; description?: string | undefined; files?: string[] | undefined }): string {
+  reportTaskStarted(a: Actor, args: { title: string; description?: string | undefined; files?: string[] | undefined; depends_on?: string[] | undefined }): string {
     const id = uuidv7();
     const files = [...new Set((args.files ?? []).map((f) => f.replace(/^\.\//, '')))].filter((f) => !f.startsWith('/') && !f.split('/').includes('..'));
-    this.append(a.projectId, { ...a, source: 'mcp', actorType: 'agent' }, 'task.started@1', { task_id: id, title: args.title, description: args.description ?? null, files });
-    return `Task ${taskRef(id)} recorded as in progress. Use this reference with update_task_status and report_task_completed.`;
+    const { knowledge } = this.deps.openProject(a.projectId);
+    const deps = [...new Set((args.depends_on ?? []).map((r) => this.resolveTask(knowledge, r)))];
+    this.append(a.projectId, { ...a, source: 'mcp', actorType: 'agent' }, 'task.started@2', {
+      task_id: id, title: args.title, description: args.description ?? null, files, depends_on: deps.map((d) => d.id),
+    });
+    const waits = deps.filter((d) => d.status !== 'verified' && d.status !== 'claimed_done');
+    return `Task ${taskRef(id)} recorded as in progress. Use this reference with update_task_status and report_task_completed.` +
+      (waits.length ? ` It waits for ${waits.map((d) => `${taskRef(d.id)} (${d.status})`).join(', ')}; DevSync will tell you when they finish.` : '');
   }
 
   updateTaskStatus(a: Actor, args: { task_ref: string; status: 'in_progress' | 'blocked' | 'cancelled'; note?: string | undefined }): string {
@@ -269,7 +275,9 @@ export class KnowledgeService {
 
   private taskLine(v: Viewer, activity: ActivityStore, t: TaskRow): string {
     const ver = t.status === 'claimed_done' ? ' (UNVERIFIED claim)' : t.status === 'failed' ? ' (FAILED VERIFICATION)' : t.status === 'verified' ? ' (verified by DevSync)' : '';
-    return `- ${taskRef(t.id)} · ${this.by(v, activity, t.createdByUserId, t.authorAgentId)} · ${t.status}${ver} · ${quote(t.title, 160)}` +
+    const deps = this.deps.openProject(v.projectId).knowledge.dependencies(t.id).dependsOn;
+    const waits = deps.length ? ` · waits for ${deps.map((d) => `${taskRef(d.id)} (${d.status})`).join(', ')}` : '';
+    return `- ${taskRef(t.id)} · ${this.by(v, activity, t.createdByUserId, t.authorAgentId)} · ${t.status}${ver}${waits} · ${quote(t.title, 160)}` +
       `${t.files.length ? ` · files: ${t.files.slice(0, 5).map((f) => inline(f, 100)).join(', ')}` : ''} · updated ${stamp(t.updatedAt ?? t.startedAt ?? '')}`;
   }
 

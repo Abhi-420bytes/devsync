@@ -41,11 +41,23 @@ export interface ChangeRow {
   changeType: string;
   linesAdded: number;
   linesRemoved: number;
+  symbols: string[];
   actorType: string;
   authorUserId: string;
   agentLabel: string | null;
   sessionId: string | null;
   branch: string | null;
+  at: string;
+}
+
+export interface StructuredChange {
+  eventId: string;
+  sessionId: string;
+  path: string;
+  symbols: string[];
+  exported: string[];
+  hunks: Array<{ a: number; al: number; b: number; bl: number }>;
+  imports: Array<{ path: string; names: string[] }>;
   at: string;
 }
 
@@ -114,6 +126,11 @@ export class ActivityStore {
 
   agent(id: string): AgentRow | null {
     const r = this.db.prepare<[string], AgentDbRow>('SELECT id, user_id, label, kind, parent_agent_id, claude_agent_id FROM agents WHERE id = ?').get(id);
+    return r ? toAgent(r) : null;
+  }
+
+  agentByLabel(label: string): AgentRow | null {
+    const r = this.db.prepare<[string], AgentDbRow>('SELECT id, user_id, label, kind, parent_agent_id, claude_agent_id FROM agents WHERE lower(label) = lower(?)').get(label);
     return r ? toAgent(r) : null;
   }
 
@@ -211,6 +228,24 @@ export class ActivityStore {
     return id;
   }
 
+  /** A developer's prompts in this project since a time, across their sessions, oldest first (Work Update draft, §20.2). */
+  promptsByUser(q: { userId: string; since: string | null; limit: number }): Array<{ id: string; sessionId: string; agentLabel: string; text: string; createdAt: string }> {
+    return this.db
+      .prepare<unknown[], { id: string; session_id: string; label: string; text: string; created_at: string }>(
+        `SELECT p.id, p.session_id, a.label, p.text, p.created_at FROM local_prompts p JOIN sessions s ON s.id = p.session_id JOIN agents a ON a.id = s.agent_id
+         WHERE a.user_id = ? AND p.created_at > ? ORDER BY p.created_at, p.rowid LIMIT ?`,
+      )
+      .all(q.userId, q.since ?? '', q.limit)
+      .map((r) => ({ id: r.id, sessionId: r.session_id, agentLabel: r.label, text: r.text, createdAt: r.created_at }));
+  }
+
+  /** The assistant's final message for a prompt's turn (the last one, if the turn was continued). */
+  outcomeFor(promptId: string): string | null {
+    return this.db
+      .prepare<[string], { t: string }>('SELECT final_message_redacted AS t FROM turn_outcomes WHERE prompt_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1')
+      .get(promptId)?.t ?? null;
+  }
+
   prompts(sessionId: string): Array<{ id: string; text: string; createdAt: string }> {
     return this.db
       .prepare<[string], { id: string; text: string; created_at: string }>('SELECT id, text, created_at FROM local_prompts WHERE session_id = ? ORDER BY created_at, rowid')
@@ -267,15 +302,32 @@ export class ActivityStore {
     if (q.pathPrefix) { where.push("f.path LIKE ? ESCAPE '\\'"); args.push(`${q.pathPrefix.replace(/[\\%_]/g, (c) => `\\${c}`)}%`); }
     args.push(q.limit);
     return this.db
-      .prepare<unknown[], { event_id: string; path: string; change_type: string; lines_added: number; lines_removed: number; actor_type: string; author_user_id: string; label: string | null; session_id: string | null; branch: string | null; at: string }>(
-        `SELECT f.event_id, f.path, f.change_type, f.lines_added, f.lines_removed, f.actor_type, f.author_user_id, a.label, f.session_id, f.branch, f.at
+      .prepare<unknown[], { event_id: string; path: string; change_type: string; lines_added: number; lines_removed: number; symbols: string; actor_type: string; author_user_id: string; label: string | null; session_id: string | null; branch: string | null; at: string }>(
+        `SELECT f.event_id, f.path, f.change_type, f.lines_added, f.lines_removed, f.symbols, f.actor_type, f.author_user_id, a.label, f.session_id, f.branch, f.at
          FROM file_changes f LEFT JOIN agents a ON a.id = f.agent_id
          ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY f.at DESC, f.rowid DESC LIMIT ?`,
       )
       .all(...args)
       .map((r) => ({
-        eventId: r.event_id, path: r.path, changeType: r.change_type, linesAdded: r.lines_added, linesRemoved: r.lines_removed, actorType: r.actor_type,
+        eventId: r.event_id, path: r.path, changeType: r.change_type, linesAdded: r.lines_added, linesRemoved: r.lines_removed, symbols: JSON.parse(r.symbols) as string[], actorType: r.actor_type,
         authorUserId: r.author_user_id, agentLabel: r.label, sessionId: r.session_id, branch: r.branch, at: r.at,
+      }));
+  }
+
+  /** Recent agent changes with their structure (hunks, symbols, imports), for the conflict engine. */
+  structuredChanges(q: { since: string; excludeSessionId?: string | undefined; sessionIds?: readonly string[]; limit: number }): StructuredChange[] {
+    const rows = this.db
+      .prepare<unknown[], { event_id: string; session_id: string; path: string; symbols: string; exported_symbols: string; hunks: string; imports: string; at: string }>(
+        `SELECT event_id, session_id, path, symbols, exported_symbols, hunks, imports, at FROM file_changes
+         WHERE at >= ? AND session_id IS NOT NULL ${q.excludeSessionId ? 'AND session_id <> ?' : ''} ORDER BY at DESC LIMIT ?`,
+      )
+      .all(q.since, ...(q.excludeSessionId ? [q.excludeSessionId] : []), q.limit);
+    const keep = q.sessionIds ? new Set(q.sessionIds) : null;
+    return rows
+      .filter((r) => !keep || keep.has(r.session_id))
+      .map((r) => ({
+        eventId: r.event_id, sessionId: r.session_id, path: r.path, symbols: JSON.parse(r.symbols) as string[], exported: JSON.parse(r.exported_symbols) as string[],
+        hunks: JSON.parse(r.hunks) as StructuredChange['hunks'], imports: JSON.parse(r.imports) as StructuredChange['imports'], at: r.at,
       }));
   }
 
