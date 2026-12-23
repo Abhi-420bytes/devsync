@@ -7,7 +7,7 @@ import { createLogger } from '@devsync/core';
 import { generateSigningKeyPair } from '@devsync/crypto';
 import { openPglite, openPostgres } from '@devsync/db-cloud';
 import { DEFAULT_PASSWORD_PARAMS, DEFAULT_RATE_LIMITS, DEFAULT_TTL, type CloudConfig } from './config.js';
-import { ConsoleMailer, FileMailer, type Mailer } from './mailer.js';
+import { ConsoleMailer, FileMailer, SmtpMailer, type Mailer } from './mailer.js';
 import { LimitsInput } from './modules/plans.js';
 import { createCloud } from './server.js';
 
@@ -61,8 +61,22 @@ if (config.billing && !/^https:\/\//.test(config.billing.webhookUrl) && config.s
 if (config.operatorToken && config.operatorToken.length < 32) throw new Error('DEVSYNC_OPERATOR_TOKEN must be at least 32 characters');
 if (config.multiInstance && !env['DATABASE_URL']) throw new Error('DEVSYNC_CLOUD_MULTI_INSTANCE=1 needs DATABASE_URL (PostgreSQL shared by the instances)');
 
-const mailSetting = env['DEVSYNC_CLOUD_MAIL'] ?? 'console';
-const mailer: Mailer = mailSetting.startsWith('file:') ? new FileMailer(mailSetting.slice(5)) : new ConsoleMailer();
+const mailSetting = env['DEVSYNC_CLOUD_MAIL'] ?? (env['DEVSYNC_SMTP_URL'] ? 'smtp' : 'console');
+let mailer: Mailer;
+if (mailSetting === 'smtp') {
+  const url = env['DEVSYNC_SMTP_URL'];
+  const from = env['DEVSYNC_MAIL_FROM'];
+  if (!url || !from) throw new Error('DEVSYNC_CLOUD_MAIL=smtp needs DEVSYNC_SMTP_URL and DEVSYNC_MAIL_FROM');
+  const smtp = new SmtpMailer({ url, from, requireTls: env['DEVSYNC_SMTP_REQUIRE_TLS'] !== '0', log });
+  // Fail fast on a wrong host or password, without blocking startup forever.
+  await smtp.verify().then(() => log.info('SMTP server reachable'), (err: unknown) => log.warn({ err: err instanceof Error ? err.message : String(err) }, 'SMTP check failed; mail will be retried per message'));
+  mailer = smtp;
+} else if (mailSetting.startsWith('file:')) {
+  mailer = new FileMailer(mailSetting.slice(5));
+} else {
+  if (publicUrl.startsWith('https://')) log.warn('Email goes to the log (DEVSYNC_CLOUD_MAIL=console): set DEVSYNC_SMTP_URL to deliver it');
+  mailer = new ConsoleMailer();
+}
 const db = env['DATABASE_URL'] ? openPostgres(env['DATABASE_URL']) : await openPglite(join(dataDir, 'pgdata'));
 
 /** The dashboard's static export (`pnpm --filter @devsync/web build`). */

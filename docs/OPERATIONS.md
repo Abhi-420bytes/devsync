@@ -45,7 +45,10 @@ Migrations are forward-only and run on start (`schema_migrations` records them).
 | `DEVSYNC_CLOUD_DATA` | `~/.devsync-cloud` | PGlite data, and generated secrets when not given below |
 | `DEVSYNC_CLOUD_JWT_PRIVATE_KEY` / `…_PUBLIC_KEY` | generated once into `DEVSYNC_CLOUD_DATA/jwt-key.json` (0600) | Ed25519 key that signs access tokens (private: PKCS#8 DER, base64) |
 | `DEVSYNC_CLOUD_IP_SALT` | generated once | Salt for the hashed IP addresses kept in the audit log |
-| `DEVSYNC_CLOUD_MAIL` | `console` | `console` prints emails to the log; `file:<path>` appends them to a file |
+| `DEVSYNC_CLOUD_MAIL` | `smtp` when `DEVSYNC_SMTP_URL` is set, else `console` | `smtp`; `console` prints emails to the log; `file:<path>` appends them to a file |
+| `DEVSYNC_SMTP_URL` | unset | `smtp://user:pass@host:587` (STARTTLS required) or `smtps://user:pass@host:465`. URL-encode special characters in the password |
+| `DEVSYNC_MAIL_FROM` | (required with SMTP) | e.g. `DevSync <noreply@example.com>`, an address your provider lets you send from |
+| `DEVSYNC_SMTP_REQUIRE_TLS` | `1` | `0` allows an unencrypted relay on a trusted network only |
 | `DEVSYNC_WEB_ROOT` | `apps/web/out` | Dashboard pages (`pnpm build:web`) |
 | `DEVSYNC_LOG_LEVEL` | `info` | Logs are JSON; secrets are redacted before writing |
 | `DEVSYNC_CLOUD_MULTI_INSTANCE` | unset | `1` when several instances share the database (needs `DATABASE_URL`) |
@@ -59,7 +62,7 @@ Migrations are forward-only and run on start (`schema_migrations` records them).
 DATABASE_URL=… DEVSYNC_CLOUD_PUBLIC_URL=https://devsync.example.com pnpm cloud
 ```
 
-**Email.** There is no SMTP sender yet. Verification, password reset and invitation emails go to the log or a file, so an operator has to deliver them by hand or with a relay that reads the file. Treat that file as secret: the links in it are single-use credentials.
+**Email.** Set `DEVSYNC_SMTP_URL` and `DEVSYNC_MAIL_FROM` to deliver verification, password-reset, invitation and sign-in notices. Any SMTP provider works (Amazon SES, Postmark, Mailgun, SendGrid, your own server). The connection must be encrypted, and the server's certificate is checked. At startup the cloud logs whether it could reach the server. If the server is down, the request fails with a "try again" message rather than pretending the mail went out. Without SMTP, emails go to the log or a file. Treat those as secret: the links in them are single-use credentials. Set up SPF and DKIM for the From domain with your provider, or the mail will land in spam.
 
 ## Sign-in with GitHub and Google
 

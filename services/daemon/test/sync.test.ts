@@ -235,15 +235,21 @@ beforeAll(async () => {
 }, 60_000);
 
 afterAll(async () => {
+  // DEVSYNC_DEBUG_CLOSE=1 prints how long each teardown step took (to find a step that hangs).
+  const T0 = Date.now(); const dbg = (m: string) => { if (process.env['DEVSYNC_DEBUG_CLOSE']) process.stderr.write(`[SYNCTEST ${Date.now() - T0}ms] ${m}\n`); };
+  dbg('start');
   for (const d of devs) {
     d.client.close();
     await d.daemon.close();
+    dbg(`daemon ${d.user.email} closed`);
   }
   // Drop the proxy's open (keep-alive, stream) connections first: close() alone waits for them to end.
   const closed = new Promise((r) => proxy.server.close(r));
   proxy.server.closeAllConnections();
   await closed;
+  dbg('proxy closed');
   await t.close();
+  dbg('cloud+db closed');
   rmSync(base, { recursive: true, force: true });
 }, 30_000);
 

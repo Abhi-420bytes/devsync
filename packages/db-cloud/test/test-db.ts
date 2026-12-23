@@ -7,6 +7,7 @@
  * - a `postgres://` URL: a real server. Each call creates its own database and drops it on close.
  */
 import { randomBytes } from 'node:crypto';
+import type { Socket } from 'node:net';
 import { PGlite } from '@electric-sql/pglite';
 import { PGLiteSocketServer } from '@electric-sql/pglite-socket';
 import pg from 'pg';
@@ -21,11 +22,19 @@ export async function openTestDb(): Promise<SqlDatabase> {
     await lite.waitReady;
     const server = new PGLiteSocketServer({ db: lite, port: 0, host: '127.0.0.1', maxConnections: 4 });
     await server.start();
+    // stop() only destroys sockets it still considers writable, then waits for every connection to end: a half-closed
+    // one would hold teardown up. Track them and destroy them all on close.
+    const sockets = new Set<Socket>();
+    (server as unknown as { server: { on(e: 'connection', f: (s: Socket) => void): void } }).server.on('connection', (s) => {
+      sockets.add(s);
+      s.on('close', () => sockets.delete(s));
+    });
     const db = openPostgres(`postgres://postgres:postgres@${server.getServerConn()}/postgres?sslmode=disable`, { max: 1 });
     return {
       ...db,
       close: async () => {
         await db.close();
+        for (const s of sockets) s.destroy();
         await server.stop();
         await lite.close();
       },

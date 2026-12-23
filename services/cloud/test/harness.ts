@@ -3,7 +3,7 @@ import { generateAgreementKeyPair, generateSigningKeyPair, sign, type KeyPairMat
 import { createLogger } from '@devsync/core';
 import type { SqlDatabase } from '@devsync/db-cloud';
 import { openTestDb } from '../../../packages/db-cloud/test/test-db.js';
-import { createCloud, DEFAULT_RATE_LIMITS, DEFAULT_TTL, deviceTokenProof, MemoryMailer, type Cloud, type CloudConfig } from '@devsync/cloud';
+import { createCloud, DEFAULT_RATE_LIMITS, DEFAULT_TTL, deviceTokenProof, MemoryMailer, type Cloud, type CloudConfig, type Mailer } from '@devsync/cloud';
 
 export const ORIGIN = 'http://cloud.test';
 export const PASSWORD = 'correct horse battery staple';
@@ -23,7 +23,7 @@ export interface Res {
 
 const unlimited = Object.fromEntries(Object.keys(DEFAULT_RATE_LIMITS).map((k) => [k, { capacity: 1e9, perSecond: 1e9 }])) as CloudConfig['rateLimits'];
 
-export async function startCloud(overrides: Partial<CloudConfig> = {}, opts: { webRoot?: string; db?: SqlDatabase; fetch?: typeof fetch } = {}): Promise<TestCloud> {
+export async function startCloud(overrides: Partial<CloudConfig> = {}, opts: { webRoot?: string; db?: SqlDatabase; fetch?: typeof fetch; mailer?: Mailer } = {}): Promise<TestCloud> {
   const key = generateSigningKeyPair();
   const config: CloudConfig = {
     publicUrl: ORIGIN,
@@ -38,7 +38,7 @@ export async function startCloud(overrides: Partial<CloudConfig> = {}, opts: { w
   // A given database is shared (several instances): the test closes it, not each cloud.
   const db = opts.db ?? await openTestDb();
   const mailer = new MemoryMailer();
-  const cloud = await createCloud({ config, db, mailer, logger: createLogger({ name: 'test', level: 'silent' }), ...(opts.webRoot ? { webRoot: opts.webRoot } : {}), ...(opts.fetch ? { fetch: opts.fetch } : {}), billingEveryMs: 0 });
+  const cloud = await createCloud({ config, db, mailer: opts.mailer ?? mailer, logger: createLogger({ name: 'test', level: 'silent' }), ...(opts.webRoot ? { webRoot: opts.webRoot } : {}), ...(opts.fetch ? { fetch: opts.fetch } : {}), billingEveryMs: 0 });
   return {
     cloud,
     mailer,
