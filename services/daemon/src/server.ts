@@ -4,7 +4,7 @@ import { DevSyncError, createLogger, type Logger } from '@devsync/core';
 import { Dashboard } from './dashboard.js';
 import { resolvePaths, type DaemonPaths } from './paths.js';
 import { INVALID_REQUEST, MAX_MESSAGE_BYTES, METHOD_NOT_FOUND, PARSE_ERROR, toRpcError, type RpcResponse } from './protocol.js';
-import { DaemonService } from './service.js';
+import { DaemonService, type SyncOptions } from './service.js';
 
 export interface RunningDaemon {
   paths: DaemonPaths;
@@ -82,13 +82,13 @@ function handleLine(service: DaemonService, socket: Socket, line: string, log: L
  * `watch` turns on the human-change watcher (Test 6): on for `devsync daemon`, off by default for embedders and
  * tests that write repository files directly.
  */
-export async function startDaemon(opts: { home?: string; logger?: Logger; watch?: boolean; dashboard?: { port: number; webRoot: string | null } } = {}): Promise<RunningDaemon> {
+export async function startDaemon(opts: { home?: string; logger?: Logger; watch?: boolean; dashboard?: { port: number; webRoot: string | null }; sync?: SyncOptions } = {}): Promise<RunningDaemon> {
   const paths = resolvePaths(opts.home);
   const log = opts.logger ?? createLogger({ name: 'devsync-daemon' });
   ensurePrivateDir(paths.home);
   await clearStaleSocket(paths.socketPath);
 
-  const service = new DaemonService(paths, log, { watch: opts.watch ?? false });
+  const service = new DaemonService(paths, log, { watch: opts.watch ?? false, ...(opts.sync ? { sync: opts.sync } : {}) });
   // The local dashboard (§15): off unless asked for, like the watcher.
   let dashboard: Dashboard | null = null;
   if (opts.dashboard) {

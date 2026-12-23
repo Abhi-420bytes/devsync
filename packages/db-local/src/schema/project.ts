@@ -437,4 +437,38 @@ CREATE TABLE session_notices (
 );
 `,
   },
+  {
+    // Phase 8: team sync (§13). The outbox keeps each event's wire form once built, so a retry sends the same bytes;
+    // receivers keep every other device's chain head, and what they refused and why.
+    id: '0005_sync',
+    up: `
+ALTER TABLE outbox ADD COLUMN wire TEXT;
+ALTER TABLE outbox ADD COLUMN wire_hash TEXT;
+ALTER TABLE sync_state ADD COLUMN pushed_seq INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE sync_state ADD COLUMN pushed_hash TEXT;
+CREATE TABLE remote_chains (
+  device_id   TEXT PRIMARY KEY,
+  project_id  TEXT NOT NULL,
+  user_id     TEXT NOT NULL,
+  last_seq    INTEGER NOT NULL,
+  last_hash   TEXT NOT NULL
+);
+CREATE TABLE sync_rejects (
+  event_id    TEXT NOT NULL,
+  project_id  TEXT NOT NULL,
+  server_seq  INTEGER NOT NULL,
+  device_id   TEXT,
+  reason      TEXT NOT NULL,
+  at          TEXT NOT NULL,
+  PRIMARY KEY (event_id, server_seq)
+);
+-- Local events this device's role may not share (for example a VIEWER's); they stay on this machine.
+CREATE TABLE sync_unshared (
+  event_id    TEXT PRIMARY KEY,
+  project_id  TEXT NOT NULL,
+  reason      TEXT NOT NULL,
+  at          TEXT NOT NULL
+);
+`,
+  },
 ];

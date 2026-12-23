@@ -38,10 +38,17 @@ export async function cloudFetch<T>(baseUrl: string, method: string, path: strin
   } catch {
     throw new DevSyncError('unavailable', 'DevSync Cloud is unreachable');
   }
-  const text = await res.text();
-  const json = text ? (JSON.parse(text) as unknown) : null;
+  let json: unknown;
+  try {
+    const text = await res.text();
+    json = text ? (JSON.parse(text) as unknown) : null;
+  } catch {
+    // The connection broke mid-answer, or something in between answered with something that isn't ours.
+    throw new DevSyncError('unavailable', 'DevSync Cloud sent an incomplete answer');
+  }
   if (res.ok) return json as T;
   const e = (json as { error?: { code?: string; message?: string } } | null)?.error;
+  if (!e && res.status >= 500) throw new DevSyncError('unavailable', `DevSync Cloud is unavailable (${res.status})`);
   const code = e?.code ?? 'internal';
   throw new DevSyncError(KNOWN.has(code) ? (code as ErrorCode) : 'invalid_input', e?.message ?? `Cloud error ${res.status}`, { status: res.status, cloudCode: code });
 }
@@ -99,6 +106,47 @@ export class CloudClient {
       // The access token was rejected (e.g. device just revoked): one refresh decides whether we are still signed in.
       await this.refresh();
       return cloudFetch<T>(this.baseUrl, method, path, body, this.access?.token);
+    }
+  }
+
+  /**
+   * Follow a server-sent event stream until it ends or `signal` aborts. The access token goes in the Authorization
+   * header, never in the URL. A 401 makes the client refresh, which notices a revoked device.
+   */
+  async stream(path: string, onEvent: (event: string, data: unknown) => void, signal: AbortSignal): Promise<void> {
+    if (this.revoked) throw new DevSyncError('unauthenticated', 'This device was signed out of DevSync Cloud');
+    if (!this.access || this.access.expiresAt <= Date.now()) await this.refresh();
+    const res = await fetch(`${this.baseUrl}${path}`, { headers: { Authorization: `Bearer ${this.access?.token ?? ''}`, Accept: 'text/event-stream' }, signal });
+    if (res.status === 401) {
+      await this.refresh();
+      throw new DevSyncError('unavailable', 'Stream refused; retrying');
+    }
+    if (!res.ok || !res.body) throw new DevSyncError('unavailable', `Stream failed (${res.status})`);
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return;
+      buf += decoder.decode(value, { stream: true });
+      if (buf.length > 1024 * 1024) throw new DevSyncError('unavailable', 'Stream message too large');
+      let i: number;
+      while ((i = buf.indexOf('\n\n')) >= 0) {
+        const block = buf.slice(0, i);
+        buf = buf.slice(i + 2);
+        let event = 'message';
+        let data = '';
+        for (const line of block.split('\n')) {
+          if (line.startsWith('event: ')) event = line.slice(7);
+          else if (line.startsWith('data: ')) data += line.slice(6);
+        }
+        if (block.startsWith(':')) continue;
+        try {
+          onEvent(event, data ? (JSON.parse(data) as unknown) : null);
+        } catch {
+          // a malformed message is ignored
+        }
+      }
     }
   }
 }

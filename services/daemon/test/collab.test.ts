@@ -297,3 +297,15 @@ describe('three or more concurrent sessions', () => {
     db.close();
   });
 });
+
+describe('conflict ids are the same on every machine (§13, Test 7)', () => {
+  it('derives a valid UUID from project, key and the changes involved, whatever their order', async () => {
+    const { conflictId } = await import('../src/collab/service.js');
+    const p = '01900000-0000-7000-8000-000000000001';
+    const a = conflictId(p, { key: 'function:src/auth.ts:login', eventIds: ['e2', 'e1'] });
+    expect(a).toBe(conflictId(p, { key: 'function:src/auth.ts:login', eventIds: ['e1', 'e2'] }));
+    expect(a).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    expect(a).not.toBe(conflictId(p, { key: 'function:src/auth.ts:logout', eventIds: ['e1', 'e2'] }));
+    expect(a).not.toBe(conflictId('01900000-0000-7000-8000-000000000002', { key: 'function:src/auth.ts:login', eventIds: ['e1', 'e2'] }));
+  });
+});

@@ -1,0 +1,13 @@
+{
+  "name": "@devsync/sync-protocol",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "exports": { ".": "./src/index.ts" },
+  "dependencies": {
+    "@devsync/core": "workspace:*",
+    "@devsync/crypto": "workspace:*",
+    "zod": "^4.6.7"
+  }
+}

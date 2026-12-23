@@ -65,6 +65,7 @@ export async function buildApp(deps: Deps, routes: readonly RouteDef[], onRoute?
     app.route({
       method: def.method,
       url: def.url,
+      ...(def.bodyLimit ? { bodyLimit: def.bodyLimit } : {}),
       handler: async (req: FastifyRequest, reply) => {
         const params = (req.params ?? {}) as Record<string, string>;
         // Every *Id path parameter must be a UUID; anything else is simply "not found".

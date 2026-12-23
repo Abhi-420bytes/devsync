@@ -4,7 +4,7 @@ export { ControlStore, type LocalIdentity, type MemberEntry, type ProjectBinding
 export { openProjectDb, projectIdOf } from './project-db.js';
 export { EventStore, type AppendInput } from './event-store.js';
 export {
-  ProjectionRunner, ALL_PROJECTIONS, fileChangesProjection, gitEventsProjection, testRunsProjection, queryFileChanges,
+  ProjectionRunner, ALL_PROJECTIONS, REMOTE_MACHINE, remoteSessionsProjection, fileChangesProjection, gitEventsProjection, testRunsProjection, queryFileChanges,
   type Projection, type ProjectionEvent, type FileChangeRow,
 } from './projections.js';
 export { ActivityStore, type AgentRow, type SessionRow, type SessionStatus, type ChangeRow, type CommitRow, type StructuredChange, type TestRow } from './activity.js';
@@ -17,3 +17,4 @@ export {
 export {
   CollabStore, type MessageRow, type MessageKind, type LockRow, type LockState, type ConflictRow, type ConflictStatus, type WorkUpdateRow, type UpdateStatus,
 } from './collab-store.js';
+export { SyncStore, type OutboxEntry, type RemoteEvent } from './sync-store.js';

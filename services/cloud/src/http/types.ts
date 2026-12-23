@@ -5,6 +5,7 @@ import type { FastifyReply } from 'fastify';
 import type { z } from 'zod';
 import type { CloudConfig } from '../config.js';
 import type { Mailer } from '../mailer.js';
+import type { SyncHub } from '../modules/hub.js';
 
 /** Verified caller identity. Built only by the authentication hook, never from request input. */
 export interface AuthContext {
@@ -30,6 +31,8 @@ export interface Deps {
   hasher: PasswordHasher;
   limiters: Record<keyof CloudConfig['rateLimits'], RateLimiter>;
   log: Logger;
+  /** In-process notifications for the real-time sync stream (one cloud instance; §13.3). */
+  hub: SyncHub;
 }
 
 /** public: anyone · user: session or device · session: browser session only. */
@@ -62,6 +65,8 @@ export interface RouteDef<S extends z.ZodType = z.ZodType> {
   auth: AuthMode;
   resource: ResourceKind;
   body?: S;
+  /** Request body limit in bytes (default 64 KiB). */
+  bodyLimit?: number;
   status?: number;
   handler: (input: HandlerInput<z.infer<S>, AuthContext>) => Promise<unknown>;
 }

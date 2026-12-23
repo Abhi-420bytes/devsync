@@ -54,6 +54,13 @@ const CASES: Record<string, Case> = {
   'GET /v1/projects/:projectId/invitations': (fx) => ({ url: `/v1/projects/${P(fx)}/invitations` }),
   'DELETE /v1/projects/:projectId/invitations/:invitationId': (fx) => ({ url: `/v1/projects/${P(fx)}/invitations/${fx.extra.invitationIdA}` }),
   'POST /v1/invitations/accept': (fx) => ({ url: '/v1/invitations/accept', body: { token: fx.extra.invitationTokenForViewer } }),
+  'GET /v1/sync/projects/:projectId/devices': (fx) => ({ url: `/v1/sync/projects/${P(fx)}/devices` }),
+  'GET /v1/sync/projects/:projectId/keys': (fx) => ({ url: `/v1/sync/projects/${P(fx)}/keys` }),
+  'POST /v1/sync/projects/:projectId/keys': (fx) => ({ url: `/v1/sync/projects/${P(fx)}/keys`, body: { epoch: 1, grants: [{ deviceId: RANDOM, ephemeralPublicKey: 'x', box: 'x', sig: 'x' }] } }),
+  'POST /v1/sync/projects/:projectId/keys/:epoch/grants': (fx) => ({ url: `/v1/sync/projects/${P(fx)}/keys/1/grants`, body: { grants: [] } }),
+  'POST /v1/sync/projects/:projectId/events': (fx) => ({ url: `/v1/sync/projects/${P(fx)}/events`, body: { events: [] } }),
+  'GET /v1/sync/projects/:projectId/events': (fx) => ({ url: `/v1/sync/projects/${P(fx)}/events?after=0` }),
+  'GET /v1/sync/stream': (fx) => ({ url: `/v1/sync/stream?projects=${P(fx)}` }),
   'POST /v1/invitations/decline': (fx) => ({ url: '/v1/invitations/decline', body: { token: fx.extra.invitationTokenForViewer } }),
 };
 

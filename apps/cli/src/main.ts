@@ -20,7 +20,7 @@ const USAGE = `devsync <command>
   project available                          cloud projects you belong to, bound here or not
   project bind --project <id> [--repo <dir>] bind a project you were invited to to your clone
   project list                               projects bound on this machine
-  sync                                       refresh memberships from the cloud now
+  sync                                       refresh memberships, then push and pull every project now
   events list --project <id> [--after <n>] [--limit <n>]
   verify --project <id>                      check the project's event hash chain
   init [--repo <dir>] [--remove] [--claude-bin <path>]
@@ -200,8 +200,18 @@ async function main(): Promise<void> {
       return;
     }
     case 'sync': {
-      const list = await withClient((c) => c.call<Array<{ projectId: string; name: string | null; role: string; boundTo: string | null }>>('membership.refresh'));
-      print(list, () => `memberships refreshed: ${list.length} project(s)`);
+      type SyncStatus = { projectId: string; online: boolean; keyEpoch: number | null; pending: number; lastPulledSeq: number; lastError?: string | null; rejected: number };
+      const r = await withClient(async (c) => {
+        const memberships = await c.call<Array<{ projectId: string; name: string | null; boundTo: string | null }>>('membership.refresh');
+        const synced = await c.call<SyncStatus[]>('sync.now', {});
+        return { memberships, synced };
+      });
+      const names = new Map(r.memberships.map((m) => [m.projectId, m.name ?? m.projectId]));
+      print(r, () => [
+        `memberships refreshed: ${r.memberships.length} project(s)`,
+        ...r.synced.map((s) => `${names.get(s.projectId) ?? s.projectId}: ${s.lastError ? `not synced (${s.lastError})` : 'synced'}` +
+          ` · ${s.pending} waiting to send · key epoch ${s.keyEpoch ?? 'none'}${s.rejected ? ` · ${s.rejected} refused` : ''}`),
+      ].join('\n'));
       return;
     }
     case 'org': {

@@ -937,3 +937,71 @@ The local schema relies on CHECK constraints, FTS5 virtual tables, append-only a
     - It fails on any CSP refusal or React hydration error in the console.
     - It is skipped with a warning when no Chrome or Chromium is found, unless `DEVSYNC_E2E=required`.
   - `pnpm check` builds the export first.
+
+### 21.11 Team synchronization (Phase 8)
+- **Envelope as built** (`packages/sync-protocol`). `Wire = { header, ciphertext, sig }`:
+  - `ciphertext = AEAD(canonical(payload), projectKey[epoch], aad = canonical(header))` (§21.1).
+  - `sig = Ed25519(canonical(header) ‖ 0x00 ‖ ciphertext)`, made with the device key registered at login.
+  - The wire hash is SHA-256 of exactly the signed bytes.
+  - Limits: 200 events and 1 MiB per push, 500 events per pull page.
+- **Deviation from §13.1: `device_seq` is strictly increasing, not contiguous.** A device's events are linked by `prev_hash`, which is the wire hash of that device's previous *shared* event.
+  - Events a role may not share (a VIEWER's, for example) stay on the machine. They are recorded in `sync_unshared` and leave the outbox without breaking the chain.
+  - The cloud checks that each push continues the chain. If it doesn't, it answers `gap` with its last sequence and hash, and the daemon continues from there (this also recovers a lost acknowledgement).
+- **Push answers 200 with `{acks, error?}`, a partial accept.** Events before the first refused one are stored.
+  - The cloud checks, in order:
+    1. Membership: a stranger gets the usual 404.
+    2. A device token.
+    3. The header matches the device, the user, the project and the org.
+    4. The event type is allowed for the role. `eventAction()` in `packages/authorization` maps each type to an action, including `developersCanApprove`.
+    5. The signature.
+    6. The current key epoch: `stale_epoch` or `no_key`.
+    7. The chain: `gap`.
+  - A repeated `event_id` with the same wire hash gets its original acknowledgement. With a different hash it is a `conflict`.
+  - Pushes to one project are serialized by locking its `sync_heads` row, so `server_seq` has no holes.
+- **Keys** (`project_key_epochs`, `project_key_grants`).
+  - Any member device creates epoch 1. Only OWNER/ADMIN devices (`member.invite`) rotate or grant.
+  - Grants are signed by the wrapping device over `{project, epoch, device, ephemeral key, box}`. A receiver accepts a grant only if the signature checks against a device the project's registry lists, so the cloud can't hand out a key of its own.
+  - `GET …/keys` reports `needsRotation` when a device that may no longer read holds the current key (revoked device, removed member). The next admin round then creates a new epoch for the remaining devices.
+  - Devices of current members also get **older** epochs, so someone who joins after a rotation can read the history (§13.4 left this open).
+  - Removed members' devices never get a new grant.
+- **Receiver (fail closed).** Each pulled event is checked on the machine, independently of the cloud:
+  - known device
+  - author = device owner
+  - signature
+  - chain continuity
+  - a key for its epoch
+  - consecutive `server_seq`
+
+  Any failure **stops the pull at that event** (shown in `sync.status`) and it is retried on the next round. An authentic event that can't be decrypted, or whose type or shape this version doesn't know, is recorded in `sync_rejects` and the chain moves on.
+
+  Payloads are schema-checked and redacted again before they are stored. Not built: the receiver-side role check. Role history isn't known locally, so the cloud's check at push time is relied on.
+- **Deviation from §13.3: real time is server-sent events, not WebSocket.** `GET /v1/sync/stream?projects=…` uses the `Authorization` header and sends these events:
+  - `ready`
+  - `change {projectId, serverSeq}`
+  - `revoked`: the device was revoked. The daemon refreshes, fails, signs out and locks its projects.
+  - `removed {projectId}`
+
+  Device and membership state are re-checked every 2 s. The hub is in-process (one cloud instance), and Phase 10 moves it to Postgres LISTEN/NOTIFY. The daemon also syncs on a timer (2 s by default) with backoff on failure.
+- **Daemon** (`services/daemon/src/sync/engine.ts`).
+  - Each round, per project, one at a time: device registry → keys → push → pull → projections catch up.
+  - The device registry also fills `trusted_device_keys`, so a teammate's signed approval is accepted (§21.7).
+  - New RPCs are `sync.now` and `sync.status`. `devsync sync` refreshes memberships, then syncs every project.
+  - Binding or registering a project now loads the member list straight away, so teammates are named from the first sync.
+- **Cross-machine sessions and conflicts.**
+  - A new projection (`remote_sessions`) turns a teammate's synced session and activity events into read-only session rows, with machine `remote:<device>`. Conflict checks and `get_active_agents` see agents on other machines.
+  - After a pull, the daemon compares its own live sessions' recent changes with the paths the new remote changes touched (Test 7). A conflict found this way is told to the local agent at its next prompt.
+  - Conflict ids are derived from the project, the conflict key and the changes involved. Two machines that find the same conflict record the same id, and a resolution on either machine closes it on both.
+- **Tests.**
+  - `services/daemon/test/sync.test.ts` (14) runs two or three real daemons against one in-process cloud. Bob's traffic goes through a proxy that can be offline, drop push answers, duplicate pushes, shuffle pull pages or alter a signature. It covers:
+    - E2EE: no plaintext in the cloud.
+    - Work Updates answering on the other machine, naming the author.
+    - A signed approval accepted across machines.
+    - Test 14 across devices.
+    - Test 7: offline, then reconnect, with the same conflict id on both sides and the resolution propagated.
+    - The chaos cases.
+    - Fail-closed pull with recovery.
+    - A VIEWER receiving.
+    - Test 17: revocation by stream, then rotation without the device.
+    - A late joiner reading pre-rotation history.
+    - Removal rotating again.
+  - Unit tests: `packages/sync-protocol` (5), `packages/db-local/test/sync.test.ts` (5), cloud conformance for the new routes.

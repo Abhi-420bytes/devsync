@@ -3,7 +3,6 @@ import type { SqlDatabase } from './client.js';
 /**
  * Cloud schema (ARCHITECTURE §9.1). Run as the schema owner, which must bypass RLS (superuser in PGlite;
  * in production a dedicated owner role with BYPASSRLS). The app connects as a member of devsync_app (NOBYPASSRLS).
- * Sync and key tables (§9.1 "Sync and crypto") are added in Phase 8.
  */
 export const CLOUD_MIGRATIONS: ReadonlyArray<{ id: string; up: string }> = [
   {
@@ -393,6 +392,115 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON users, oauth_accounts, user_sessions, de
   project_invitations, project_settings TO devsync_app;
 GRANT SELECT, INSERT ON audit_logs TO devsync_app;
 GRANT INSERT ON security_events TO devsync_app;
+`,
+  },
+  {
+    // Phase 8: sync and end-to-end encryption keys (§9.1 "Sync and crypto", §13). The cloud stores ciphertext and
+    // wrapped keys only; it can check who sent what, in which order, but can't read any event.
+    id: '0002_sync',
+    up: `
+CREATE TABLE project_key_epochs (
+  org_id             uuid NOT NULL,
+  project_id         uuid NOT NULL,
+  epoch              int  NOT NULL CHECK (epoch >= 1),
+  created_by_device  uuid NOT NULL REFERENCES devices(id),
+  created_at         timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (project_id, epoch),
+  FOREIGN KEY (org_id, project_id) REFERENCES projects(org_id, id)
+);
+CREATE TABLE project_key_grants (
+  org_id                uuid NOT NULL,
+  project_id            uuid NOT NULL,
+  epoch                 int  NOT NULL,
+  device_id             uuid NOT NULL REFERENCES devices(id),
+  ephemeral_public_key  text NOT NULL,
+  wrapped_key           text NOT NULL,
+  wrapped_by_device     uuid NOT NULL REFERENCES devices(id),
+  created_at            timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (project_id, epoch, device_id),
+  FOREIGN KEY (project_id, epoch) REFERENCES project_key_epochs(project_id, epoch),
+  FOREIGN KEY (org_id, project_id) REFERENCES projects(org_id, id)
+);
+-- The newest server_seq of each project; the row lock serializes pushes to one project.
+CREATE TABLE sync_heads (
+  org_id      uuid NOT NULL,
+  project_id  uuid PRIMARY KEY,
+  last_seq    bigint NOT NULL DEFAULT 0,
+  FOREIGN KEY (org_id, project_id) REFERENCES projects(org_id, id)
+);
+CREATE TABLE sync_events (
+  org_id          uuid NOT NULL,
+  project_id      uuid NOT NULL,
+  server_seq      bigint NOT NULL,
+  event_id        uuid NOT NULL UNIQUE,
+  device_id       uuid NOT NULL REFERENCES devices(id),
+  author_user_id  uuid NOT NULL REFERENCES users(id),
+  device_seq      bigint NOT NULL,
+  lamport         bigint NOT NULL,
+  prev_hash       text,
+  wire_hash       text NOT NULL,
+  event_type      text NOT NULL,
+  key_epoch       int  NOT NULL,
+  header          jsonb NOT NULL,
+  ciphertext      text NOT NULL,
+  signature       text NOT NULL,
+  received_at     timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (project_id, server_seq),
+  UNIQUE (project_id, device_id, device_seq),
+  FOREIGN KEY (org_id, project_id) REFERENCES projects(org_id, id)
+);
+CREATE INDEX sync_events_device ON sync_events(project_id, device_id, device_seq DESC);
+
+CREATE TRIGGER sync_events_append_only BEFORE UPDATE OR DELETE ON sync_events FOR EACH ROW EXECUTE FUNCTION forbid_change('sync event');
+CREATE TRIGGER key_epochs_append_only BEFORE UPDATE OR DELETE ON project_key_epochs FOR EACH ROW EXECUTE FUNCTION forbid_change('key epoch');
+CREATE TRIGGER key_grants_append_only BEFORE UPDATE OR DELETE ON project_key_grants FOR EACH ROW EXECUTE FUNCTION forbid_change('key grant');
+
+-- The project role of any user (app_project_role is the caller's). Used to decide which devices may hold keys.
+CREATE FUNCTION project_role_of(p_project uuid, p_user uuid) RETURNS text LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT COALESCE(
+    (SELECT 'OWNER' FROM organization_members om
+      WHERE om.org_id = p.org_id AND om.user_id = p_user AND om.role = 'OWNER' AND om.status = 'active'),
+    (SELECT pm.role FROM project_members pm
+       JOIN organization_members om ON om.org_id = pm.org_id AND om.user_id = pm.user_id AND om.status = 'active'
+      WHERE pm.project_id = p.id AND pm.user_id = p_user AND pm.status = 'active'))
+  FROM projects p JOIN organizations o ON o.id = p.org_id
+  WHERE p.id = p_project AND p.deleted_at IS NULL AND o.deleted_at IS NULL
+$$;
+
+-- The device registry of a project, for its members only: devices of current members (they may hold keys) and
+-- every device that ever shared an event (so its signatures can still be checked after it or its user left).
+CREATE FUNCTION app_project_devices(p_project uuid)
+RETURNS TABLE (device_id uuid, user_id uuid, sign_public_key text, kx_public_key text, revoked boolean, member_role text)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT d.id, d.user_id, d.sign_public_key, d.kx_public_key, d.revoked_at IS NOT NULL, project_role_of(p_project, d.user_id)
+    FROM devices d
+   WHERE app_project_role(p_project) IS NOT NULL
+     AND (project_role_of(p_project, d.user_id) IS NOT NULL
+          OR EXISTS (SELECT 1 FROM sync_events s WHERE s.project_id = p_project AND s.device_id = d.id))
+$$;
+
+ALTER TABLE project_key_epochs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE project_key_epochs FORCE ROW LEVEL SECURITY;
+CREATE POLICY pke_select ON project_key_epochs FOR SELECT TO devsync_app USING (app_project_role(project_id) IS NOT NULL);
+CREATE POLICY pke_insert ON project_key_epochs FOR INSERT TO devsync_app WITH CHECK (app_project_role(project_id) IS NOT NULL);
+ALTER TABLE project_key_grants ENABLE ROW LEVEL SECURITY;
+ALTER TABLE project_key_grants FORCE ROW LEVEL SECURITY;
+CREATE POLICY pkg_select ON project_key_grants FOR SELECT TO devsync_app USING (app_project_role(project_id) IS NOT NULL);
+CREATE POLICY pkg_insert ON project_key_grants FOR INSERT TO devsync_app WITH CHECK (app_project_role(project_id) IS NOT NULL);
+ALTER TABLE sync_heads ENABLE ROW LEVEL SECURITY;
+ALTER TABLE sync_heads FORCE ROW LEVEL SECURITY;
+CREATE POLICY sh_select ON sync_heads FOR SELECT TO devsync_app USING (app_project_role(project_id) IS NOT NULL);
+CREATE POLICY sh_insert ON sync_heads FOR INSERT TO devsync_app WITH CHECK (app_project_role(project_id) IS NOT NULL);
+CREATE POLICY sh_update ON sync_heads FOR UPDATE TO devsync_app USING (app_project_role(project_id) IS NOT NULL) WITH CHECK (app_project_role(project_id) IS NOT NULL);
+ALTER TABLE sync_events ENABLE ROW LEVEL SECURITY;
+ALTER TABLE sync_events FORCE ROW LEVEL SECURITY;
+CREATE POLICY se_select ON sync_events FOR SELECT TO devsync_app USING (app_project_role(project_id) IS NOT NULL);
+CREATE POLICY se_insert ON sync_events FOR INSERT TO devsync_app
+  WITH CHECK (app_project_role(project_id) IS NOT NULL AND author_user_id = app_user_id());
+
+GRANT SELECT, INSERT ON project_key_epochs, project_key_grants, sync_events TO devsync_app;
+GRANT SELECT, INSERT, UPDATE ON sync_heads TO devsync_app;
+GRANT EXECUTE ON FUNCTION app_project_devices(uuid), project_role_of(uuid, uuid) TO devsync_app;
 `,
   },
 ];

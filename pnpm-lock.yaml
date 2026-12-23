@@ -200,6 +200,18 @@ importers:
         specifier: ^4.6.7
         version: 4.6.7
 
+  packages/sync-protocol:
+    dependencies:
+      '@devsync/core':
+        specifier: workspace:*
+        version: link:../core
+      '@devsync/crypto':
+        specifier: workspace:*
+        version: link:../crypto
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
+
   packages/web-static: {}
 
   services/cloud:
@@ -222,6 +234,9 @@ importers:
       '@devsync/shared-types':
         specifier: workspace:*
         version: link:../../packages/shared-types
+      '@devsync/sync-protocol':
+        specifier: workspace:*
+        version: link:../../packages/sync-protocol
       '@devsync/web-static':
         specifier: workspace:*
         version: link:../../packages/web-static
@@ -261,6 +276,9 @@ importers:
       '@devsync/shared-types':
         specifier: workspace:*
         version: link:../../packages/shared-types
+      '@devsync/sync-protocol':
+        specifier: workspace:*
+        version: link:../../packages/sync-protocol
       '@devsync/web-static':
         specifier: workspace:*
         version: link:../../packages/web-static

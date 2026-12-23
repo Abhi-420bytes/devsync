@@ -17,6 +17,7 @@
     "@devsync/db-local": "workspace:*",
     "@devsync/memory-engine": "workspace:*",
     "@devsync/shared-types": "workspace:*",
+    "@devsync/sync-protocol": "workspace:*",
     "@devsync/web-static": "workspace:*",
     "zod": "^4.6.7"
   },

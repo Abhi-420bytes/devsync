@@ -147,8 +147,58 @@ export const testRunsProjection: Projection = {
   },
 };
 
+/** Machine id given to sessions that run on a teammate's machine; their rows come only from synced events. */
+export const REMOTE_MACHINE = 'remote:';
+
+/**
+ * Sessions on other machines (§13): their synced session and activity events → read-only sessions rows, so conflict
+ * checks and get_active_agents see agents across machines. Local sessions are kept by the Claude integration, not here.
+ */
+export const remoteSessionsProjection: Projection = {
+  name: 'remote_sessions',
+  version: 1,
+  types: ['session.started@2', 'session.ended@1', 'file.changed@3', 'tool.failed@1', 'test.ran@1', 'git.committed@1'],
+  reset: (db) => {
+    const agents = db.prepare<[string], { agent_id: string }>("SELECT DISTINCT agent_id FROM sessions WHERE machine_id LIKE ? || '%'").all(REMOTE_MACHINE).map((r) => r.agent_id);
+    db.prepare("DELETE FROM sessions WHERE machine_id LIKE ? || '%'").run(REMOTE_MACHINE);
+    const del = db.prepare('DELETE FROM agents WHERE id = ? AND NOT EXISTS (SELECT 1 FROM sessions WHERE agent_id = agents.id)');
+    for (const id of agents) del.run(id);
+  },
+  apply: (db, e) => {
+    if (e.origin !== 'remote' || !e.sessionId) return;
+    const machine = `${REMOTE_MACHINE}${e.deviceId}`;
+    if (e.type === 'session.started@2') {
+      if (!e.agentId) return;
+      const p = e.payload as EventPayload<'session.started@2'>;
+      if (!db.prepare('SELECT 1 FROM agents WHERE id = ?').get(e.agentId)) {
+        // Labels are unique locally; the same person on two machines can have two "alice/claude-1".
+        const taken = db.prepare('SELECT 1 FROM agents WHERE lower(label) = lower(?)').get(p.agent_label);
+        const label = taken ? `${p.agent_label}@${e.deviceId.replace(/-/g, '').slice(-4)}` : p.agent_label;
+        db.prepare("INSERT INTO agents (id, project_id, user_id, device_id, label, kind, created_at) VALUES (?, ?, ?, ?, ?, 'claude', ?) ON CONFLICT DO NOTHING")
+          .run(e.agentId, e.projectId, e.authorUserId, e.deviceId, label, e.createdAt);
+      }
+      db.prepare(
+        `INSERT INTO sessions (id, project_id, agent_id, claude_session_id, machine_id, branch, cwd, pid_parent, status, started_at, last_activity_at)
+         VALUES (?, ?, ?, NULL, ?, ?, NULL, NULL, 'online', ?, ?)
+         ON CONFLICT (id) DO UPDATE SET status = 'online', ended_at = NULL, branch = excluded.branch,
+           last_activity_at = max(COALESCE(sessions.last_activity_at, ''), excluded.last_activity_at)
+         WHERE sessions.machine_id = excluded.machine_id`,
+      ).run(e.sessionId, e.projectId, e.agentId, machine, p.branch, e.createdAt, e.createdAt);
+      return;
+    }
+    if (e.type === 'session.ended@1') {
+      db.prepare("UPDATE sessions SET status = 'completed', ended_at = ? WHERE id = ? AND machine_id = ?").run(e.createdAt, e.sessionId, machine);
+      return;
+    }
+    // Activity after a silence revives the session (the sweeper marks silent sessions disconnected).
+    db.prepare(`UPDATE sessions SET last_activity_at = max(COALESCE(last_activity_at, ''), ?), status = 'online', ended_at = NULL
+      WHERE id = ? AND machine_id = ? AND status <> 'completed'`)
+      .run(e.createdAt, e.sessionId, machine);
+  },
+};
+
 /** Every projection the daemon runs, in order. */
-export const ALL_PROJECTIONS: readonly Projection[] = [fileChangesProjection, gitEventsProjection, testRunsProjection];
+export const ALL_PROJECTIONS: readonly Projection[] = [fileChangesProjection, gitEventsProjection, testRunsProjection, remoteSessionsProjection];
 
 export interface FileChangeRow {
   eventId: string;

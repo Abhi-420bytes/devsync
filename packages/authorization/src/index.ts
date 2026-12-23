@@ -147,3 +147,41 @@ export function canGrantOrgRole(principal: Principal, orgId: string, target: Org
   if (role === undefined || !ORG_ROLE_ACTIONS[role].has('org.members.manage')) return false;
   return ORG_RANK[target] <= ORG_RANK[role];
 }
+
+/**
+ * The permission a device's user needs to share each event type with the project (sync push, §13.2). The cloud sees
+ * only the type, not the payload, so payload-level rules (a rejection vs an approval, a break vs a release) are
+ * checked again by every receiver. Types not listed are never accepted from a device.
+ */
+const EVENT_ACTIONS: Readonly<Record<string, Action>> = {
+  'project.registered': 'memory.write',
+  'session.started': 'memory.write',
+  'session.ended': 'memory.write',
+  'agent.subagent_started': 'memory.write',
+  'agent.subagent_stopped': 'memory.write',
+  'tool.failed': 'memory.write',
+  'git.committed': 'memory.write',
+  'test.ran': 'memory.write',
+  'file.changed': 'memory.write',
+  'fact.verified': 'memory.write',
+  'fact.invalidated': 'memory.write',
+  'task.started': 'task.create',
+  'task.status_changed': 'task.update',
+  'task.claimed_done': 'task.update',
+  'task.verification': 'task.update',
+  'decision.proposed': 'decision.propose',
+  'decision.decided': 'decision.approve',
+  'message.sent': 'message.send',
+  'lock.acquired': 'lock.acquire',
+  'lock.released': 'lock.release_own',
+  'conflict.detected': 'conflict.propose',
+  'conflict.resolved': 'conflict.propose',
+  'update.published': 'update.publish',
+  'update.retracted': 'update.publish',
+};
+
+/** `file.changed@3` → `memory.write`; null for a type no device may share. */
+export function eventAction(type: string): Action | null {
+  const name = type.split('@')[0] ?? '';
+  return Object.hasOwn(EVENT_ACTIONS, name) ? (EVENT_ACTIONS[name] ?? null) : null;
+}

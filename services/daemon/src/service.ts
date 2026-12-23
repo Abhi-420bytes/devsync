@@ -1,10 +1,11 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { authorize, type Action, type UserPrincipal } from '@devsync/authorization';
+import { isAnalyzable } from '@devsync/conflict-engine';
 import { DevSyncError, notFound, sha256Hex, uuidv7, type Logger } from '@devsync/core';
 import { generateAgreementKeyPair, generateSigningKeyPair, sign } from '@devsync/crypto';
 import {
-  ALL_PROJECTIONS, ActivityStore, CollabStore, ControlStore, EventStore, KnowledgeStore, ProjectionRunner, openProjectDb, queryFileChanges, type Db, type LocalIdentity,
+  ALL_PROJECTIONS, ActivityStore, CollabStore, ControlStore, EventStore, KnowledgeStore, ProjectionRunner, SyncStore, openProjectDb, queryFileChanges, type Db, type LocalIdentity,
   type MemberEntry, type ProjectBinding,
 } from '@devsync/db-local';
 import {
@@ -26,8 +27,17 @@ import { RepoWatcher } from './watcher.js';
 import { projectDbPath, type DaemonPaths } from './paths.js';
 import { repoFingerprint } from './repo.js';
 import { FileSecretStore, type SecretStore } from './secrets.js';
+import { SyncEngine, type RegistryDevice, type SyncHost } from './sync/engine.js';
 
-export const DAEMON_VERSION = '0.3.0';
+export const DAEMON_VERSION = '0.4.0';
+
+export interface SyncOptions {
+  /** Default on whenever signed in to the cloud. */
+  enabled?: boolean;
+  intervalMs?: number;
+  /** Follow the cloud's real-time stream (default on). */
+  realtime?: boolean;
+}
 
 /** Which permission a client needs to append each event type. Types not listed are system-only. */
 const APPEND_ACTION: Record<string, Action> = {
@@ -50,12 +60,13 @@ interface OpenProject {
   activity: ActivityStore;
   knowledge: KnowledgeStore;
   collab: CollabStore;
+  sync: SyncStore;
 }
 
 function openHandles(db: Db, deviceId: string): OpenProject {
   return {
     db, events: new EventStore(db, deviceId), projections: new ProjectionRunner(db, [...ALL_PROJECTIONS, knowledgeProjection, collabProjection]),
-    activity: new ActivityStore(db), knowledge: new KnowledgeStore(db), collab: new CollabStore(db),
+    activity: new ActivityStore(db), knowledge: new KnowledgeStore(db), collab: new CollabStore(db), sync: new SyncStore(db),
   };
 }
 
@@ -104,6 +115,7 @@ function realPathOf(path: string): string {
   }
 }
 const EditorSavedParams = z.strictObject({ path: z.string().min(1).max(4096) });
+const SyncNowParams = z.strictObject({ projectId: z.uuid().optional() });
 const DecisionListParams = z.strictObject({ projectId: z.uuid(), status: z.enum(['proposed', 'approved', 'rejected', 'superseded']).optional() });
 
 interface PendingLogin {
@@ -151,11 +163,12 @@ export class DaemonService implements ProjectAccess {
   private cloud: CloudClient | null = null;
   private pending: PendingLogin | null = null;
   private timer: NodeJS.Timeout | null = null;
+  readonly sync: SyncEngine;
 
   constructor(
     private readonly paths: DaemonPaths,
     private readonly log: Logger,
-    opts: { secrets?: SecretStore; watch?: boolean } = {},
+    opts: { secrets?: SecretStore; watch?: boolean; sync?: SyncOptions } = {},
   ) {
     this.control = ControlStore.open(paths.controlDb);
     this.secrets = opts.secrets ?? new FileSecretStore(paths.credentials);
@@ -176,11 +189,14 @@ export class DaemonService implements ProjectAccess {
       })
       : null;
     this.claude = new ClaudeIntegration(this, log);
+    this.sync = new SyncEngine(this.syncHost(), { intervalMs: opts.sync?.intervalMs ?? 2000, realtime: opts.sync?.realtime ?? true });
+    this.syncEnabled = opts.sync?.enabled ?? true;
     const identity = this.control.getIdentity();
     const creds = this.secrets.load();
     if (identity?.kind === 'cloud' && creds && creds.userId === identity.userId) {
       this.cloud = this.makeClient(creds.cloudUrl, creds.refreshToken);
       this.startRefresh();
+      if (this.syncEnabled) this.sync.start();
     } else if (identity?.kind === 'cloud') {
       this.log.warn('cloud identity without credentials; signing out locally');
       this.control.clearIdentity();
@@ -205,6 +221,7 @@ export class DaemonService implements ProjectAccess {
   }
 
   close(): void {
+    this.sync.stop();
     if (this.sweeper) clearInterval(this.sweeper);
     if (this.timer) clearInterval(this.timer);
     this.watcher?.stopAll();
@@ -382,6 +399,24 @@ export class DaemonService implements ProjectAccess {
       const { projectId } = parse(ProjectId, p);
       return this.project(projectId, 'project.read').knowledge.tasks({ limit: 200 });
     },
+    // ── Team sync (§13) ──
+    'sync.now': async (p) => {
+      const { projectId } = parse(SyncNowParams, p ?? {});
+      const ids = projectId ? [this.project(projectId, 'project.read') && projectId] : this.listProjects().map((x) => x.projectId);
+      if (!this.cloud) throw new DevSyncError('invalid_input', 'Sync needs DevSync Cloud; the current identity is a local development identity');
+      const errors: Record<string, string> = {};
+      for (const id of ids) {
+        await this.sync.syncProject(id, { force: true }).catch((err: unknown) => {
+          errors[id] = err instanceof Error ? err.message : String(err);
+        });
+      }
+      return ids.map((id) => ({ ...this.sync.status(id), ...(errors[id] ? { lastError: errors[id] } : {}) }));
+    },
+    'sync.status': (p) => {
+      const { projectId } = parse(ProjectId, p);
+      this.project(projectId, 'project.read');
+      return { ...this.sync.status(projectId), cloud: this.cloud !== null, rejects: this.handle(projectId).sync.rejects(20) };
+    },
     'project.verify': (p) => {
       const broken = this.project(parse(ProjectRef, p).projectId, 'project.read').events.verifyChain();
       return { intact: broken === null, broken };
@@ -413,6 +448,7 @@ export class DaemonService implements ProjectAccess {
   }
 
   private signOutLocally(): void {
+    this.sync.stop();
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
     this.cloud = null;
@@ -482,6 +518,7 @@ export class DaemonService implements ProjectAccess {
     this.cloud.setAccessToken(r.accessToken, r.expiresIn);
     await this.refreshMemberships();
     this.startRefresh();
+    if (this.syncEnabled) this.sync.start();
     this.log.info({ deviceId: r.deviceId }, 'signed in to DevSync Cloud');
     return { status: 'complete' as const, identity: this.publicIdentity(identity) };
   }
@@ -628,6 +665,7 @@ export class DaemonService implements ProjectAccess {
     await this.refreshMemberships();
     const proj = this.bindLocal(identity, { projectId: created.id, orgId: created.orgId, name: created.name, repoRoot, fingerprint: gitFingerprint ?? sha256Hex(repoRoot) });
     proj.events.append({ type: 'project.registered@1', payload: { name: created.name }, source: 'system', actorType: 'human', authorUserId: identity.userId });
+    await this.refreshMemberships().catch((err: unknown) => this.log.warn({ err }, 'member list not loaded after register'));
     this.log.info({ projectId: created.id }, 'project registered');
     return this.summary(created.id, this.control.rolesFor(identity.userId).get(created.id));
   }
@@ -648,6 +686,9 @@ export class DaemonService implements ProjectAccess {
       throw new DevSyncError('conflict', 'This folder is a different repository from the one the project was created from');
     }
     this.bindLocal(identity, { projectId: remote.id, orgId: remote.orgId, name: remote.name, repoRoot, fingerprint: local ?? sha256Hex(repoRoot) });
+    // Now that it is bound: the teammates' names and the project settings, then a first sync.
+    await this.refreshMemberships().catch((err: unknown) => this.log.warn({ err }, 'member list not loaded after bind'));
+    void this.sync.syncProject(remote.id, { force: true }).catch(() => undefined);
     return this.summary(remote.id, member.role);
   }
 
@@ -769,6 +810,76 @@ export class DaemonService implements ProjectAccess {
   private trustOwnKey(p: OpenProject, identity: LocalIdentity): void {
     const key = this.signingKey();
     if (key) p.knowledge.trustDeviceKey({ deviceId: identity.deviceId, userId: identity.userId, publicKey: key.publicKey });
+  }
+
+  // ── Team sync ─────────────────────────────────────────────────────────────────────────
+
+  private readonly syncEnabled: boolean;
+
+  private syncHost(): SyncHost {
+    return {
+      cloud: () => this.cloud,
+      device: () => {
+        const identity = this.control.getIdentity();
+        const c = this.secrets.load();
+        if (identity?.kind !== 'cloud' || !c || c.userId !== identity.userId) return null;
+        return {
+          userId: c.userId, deviceId: c.deviceId,
+          sign: { publicKey: c.signPublicKey, privateKey: Buffer.from(c.signPrivateKey, 'base64') },
+          kx: { publicKey: c.kxPublicKey, privateKey: Buffer.from(c.kxPrivateKey, 'base64') },
+        };
+      },
+      projects: () => {
+        const identity = this.control.getIdentity();
+        if (identity?.kind !== 'cloud') return [];
+        const roles = this.control.rolesFor(identity.userId);
+        return this.control.listBindings().filter((b) => roles.has(b.projectId)).map((b) => ({ projectId: b.projectId, orgId: b.orgId }));
+      },
+      store: (projectId) => this.handle(projectId).sync,
+      principal: () => {
+        try {
+          return this.principal().principal;
+        } catch {
+          return null;
+        }
+      },
+      developersCanApprove: (projectId) => this.settings(projectId).developersCanApprove === true,
+      trustDevices: (projectId, devices) => this.trustDevices(projectId, devices),
+      applied: (projectId, ids) => this.afterPull(projectId, ids),
+      refreshMemberships: () => this.refreshMemberships(),
+      log: this.log,
+    };
+  }
+
+  /** Teammates' registered device keys: approvals they signed on their machines are checked against these. */
+  private trustDevices(projectId: string, devices: readonly RegistryDevice[]): void {
+    const p = this.handle(projectId);
+    for (const d of devices) p.knowledge.trustDeviceKey({ deviceId: d.deviceId, userId: d.userId, publicKey: d.signPublicKey });
+  }
+
+  /**
+   * After remote events arrive: projections catch up, then this machine's live sessions are compared with the new
+   * remote changes, so a conflict between agents on two machines is found whichever side syncs first (Test 7).
+   */
+  private afterPull(projectId: string, eventIds: readonly string[]): void {
+    const p = this.handle(projectId);
+    p.projections.catchUp();
+    if (eventIds.length === 0) return;
+    const marks = eventIds.map(() => '?').join(',');
+    const paths = new Set(p.db.prepare<string[], { path: string }>(`SELECT DISTINCT path FROM file_changes WHERE event_id IN (${marks})`).all(...eventIds).map((r) => r.path));
+    if (paths.size === 0) return;
+    const { identity } = this.principal();
+    const view = this.peopleView(projectId);
+    const window = new Date(Date.now() - 2 * 3600_000).toISOString();
+    for (const session of p.activity.liveSessions(2 * 3600_000)) {
+      if (session.userId !== identity.userId) continue;
+      const mine = p.activity.structuredChanges({ since: window, sessionIds: [session.id], limit: 200 }).filter((c) => paths.has(c.path));
+      if (mine.length === 0) continue;
+      this.collab.detect({ ...view, session }, session, mine.map((c) => ({
+        eventId: c.eventId,
+        change: { path: c.path, changeType: 'modified' as const, beforeHash: null, afterHash: null, added: 0, removed: 0, hunks: c.hunks, symbols: c.symbols, exported: c.exported, imports: c.imports, analyzed: isAnalyzable(c.path) },
+      })), { told: false });
+    }
   }
 
   // ── ProjectAccess (used by the Claude integration, which authorizes each call itself) ──

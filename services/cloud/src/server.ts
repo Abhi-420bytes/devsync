@@ -12,6 +12,8 @@ import { invitationRoutes } from './modules/invitations.js';
 import { orgRoutes } from './modules/orgs.js';
 import { projectRoutes } from './modules/projects.js';
 import { registerSite } from './pages/site.js';
+import { SyncHub } from './modules/hub.js';
+import { syncRoutes } from './modules/sync.js';
 
 export interface Cloud {
   app: FastifyInstance;
@@ -37,8 +39,9 @@ export async function createCloud(opts: { config: CloudConfig; db: SqlDatabase; 
     hasher: new PasswordHasher(opts.config.password),
     limiters,
     log: opts.logger ?? createLogger({ name: 'devsync-cloud' }),
+    hub: new SyncHub(),
   };
-  const routes = [...authRoutes(deps), ...deviceRoutes(deps), ...orgRoutes(deps), ...projectRoutes(deps), ...invitationRoutes(deps)];
+  const routes = [...authRoutes(deps), ...deviceRoutes(deps), ...orgRoutes(deps), ...projectRoutes(deps), ...invitationRoutes(deps), ...syncRoutes(deps)];
   const registered: Array<{ method: string; url: string }> = [];
   const app = await buildApp(deps, routes, (method, url) => registered.push({ method, url }));
   registerSite(app, opts.webRoot);
@@ -54,6 +57,7 @@ export async function createCloud(opts: { config: CloudConfig; db: SqlDatabase; 
     app, routes, registered, deps, sweep,
     close: async () => {
       clearInterval(timer);
+      deps.hub.closeAll();
       await app.close();
     },
   };
