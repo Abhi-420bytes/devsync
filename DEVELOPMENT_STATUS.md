@@ -2,7 +2,7 @@
 
 _Last updated: 2026-12-23_
 
-## Current phase: 5 — Collaboration ✅ complete (not yet committed)
+## Current phase: 6 — VS Code extension ✅ complete (not yet committed; manual checklist pending)
 
 | Phase | Status |
 |---|---|
@@ -11,9 +11,9 @@ _Last updated: 2026-12-23_
 | 2 Identity & security | **Complete** (commit 832542c) |
 | 3 Claude integration | **Complete** (commit a6a33c6 + live-run fixes): exit tests pass, checked with real Claude Code sessions |
 | 4 Memory & Context Firewall | **Complete** (commit 0a0cc17): exit tests pass, trust invariants property-tested |
-| 5 Collaboration (incl. Work Updates core, §20) | **Complete** (uncommitted): Tests 5 and 6, 3+ session concurrency and the §20.6/§20.7 Work Update tests pass |
-| 6 VS Code extension | Next |
-| 7 Web dashboard | Not started |
+| 5 Collaboration (incl. Work Updates core, §20) | **Complete** (commit a3f9274): Tests 5 and 6, 3+ session concurrency and the §20.6/§20.7 Work Update tests pass |
+| 6 VS Code extension | **Complete** (uncommitted): extension integration tests pass; [manual checklist](docs/VSCODE_CHECKLIST.md) not yet run in real VS Code |
+| 7 Web dashboard | Next |
 | 8 Team synchronization | Not started |
 | 9 Testing & stabilization | Not started |
 | 10 SaaS readiness | Not started |
@@ -42,6 +42,8 @@ _Last updated: 2026-12-23_
 | `packages/db-local` (Phase 5) | Collaboration schema (messages, locks, conflicts, Work Updates, per-session notices), `CollabStore`, task dependencies, structured file changes (`file.changed@3`) |
 | `services/daemon` (Phase 5) | Conflict detection between live agent sessions, file locks (PreToolUse asks), agent messages and blockers, dependency notices, notifications, human-change watcher, Work Update drafts, publishing, retraction and delivery, §20.7 answers from Updates |
 | `services/mcp-server` (Phase 5) | `send_agent_message`, `get_agent_messages`, `get_team_updates`; opt-in `report_blocker`, `get_active_dependencies`, `broadcast_project_event`, `request_agent_review`, `request_file_lock`, `release_file_lock`, `get_file_lock_status`, `draft_work_update` |
+| `apps/vscode-extension` (Phase 6) | VS Code extension: status bar and **Update** button, nine views (Overview, Agents, Activity, Tasks, Memory incl. flagged records, Decisions, Conflicts & Locks, Updates, Members), sign-in, bind/switch project, `devsync init` in a terminal, start the daemon, context for a file, memory search, conflict resolution, lock breaking, decision approval, Update review panel (CSP-locked webview) and retraction, toasts, editor-save attribution |
+| `services/daemon` (Phase 6) | Views for people: `agents.list`, `changes.list`, `members.list`, `memory.search` (incl. flagged), `context.forFile`, `update.get`; structured edits for `update.publish` |
 | `apps/cli` | `devsync daemon | status | login | logout | sync | org list/create | project register/available/bind/list | events list | verify | dev-identity | init | hook | mcp | decision list/approve/reject | settings show/set | facts | tasks | update [--show/--yes/--file] / list / discard / retract | notifications | conflicts [resolve/dismiss/ack] | locks [break]` |
 
 ## How to run
@@ -63,7 +65,7 @@ Registration has no web page yet (Phase 7). Use `curl -X POST localhost:8787/v1/
 Environment: `DEVSYNC_HOME` (daemon folder, default `~/.devsync`), `DEVSYNC_CLOUD_URL` (for `login`), `DEVSYNC_CLOUD_DATA` / `DEVSYNC_CLOUD_PORT` / `DEVSYNC_CLOUD_PUBLIC_URL` / `DEVSYNC_CLOUD_MAIL=console|file:<path>` / `DATABASE_URL` (cloud).
 
 ## Tests
-552 passing (`pnpm test`, 29 files). Phase 5 added: conflict engine 9 (including a property test that hunks rebuild the new text), code removal 14, collaboration end-to-end 14, Work Updates end-to-end 15, watcher 8. Phase 4 added: memory engine 31 (including property tests for the trust invariants), knowledge end-to-end 16 (including prompt retention from settings), and the MCP tests updated for opt-in tools. Phase 3 added: daemon Claude integration 17, MCP server 8, hook process and payload contracts 21, `init` 6, cloud-backed checks 2 (plus the removal test extended to hooks and MCP), activity store 3, firewall 5.
+571 passing (`pnpm test`, 30 files). Phase 6 added: VS Code extension integration 18. Phase 5 added: conflict engine 9 (including a property test that hunks rebuild the new text), code removal 14, collaboration end-to-end 14, Work Updates end-to-end 15, watcher 8. Phase 4 added: memory engine 31 (including property tests for the trust invariants), knowledge end-to-end 16 (including prompt retention from settings), and the MCP tests updated for opt-in tools. Phase 3 added: daemon Claude integration 17, MCP server 8, hook process and payload contracts 21, `init` 6, cloud-backed checks 2 (plus the removal test extended to hooks and MCP), activity store 3, firewall 5.
 
 The master specification's test texts aren't in this repository, so test numbers are matched to the behaviour the design describes for them (**inferred**).
 
@@ -84,6 +86,7 @@ The master specification's test texts aren't in this repository, so test numbers
 | Locks, messages, dependencies | A locked file makes other agents' file tools ask; holder-only release; release at session end, at expiry, or broken by a person; messages delivered once as UNVERIFIED, injected instructions withheld; blockers block the task and notify; a waiting task is told when its dependency is done | `collab.test.ts` |
 | Concurrency | Four sessions editing in parallel: every change recorded, one conflict per key, event chain intact | `collab.test.ts` |
 | Work Updates (§20.6) | No prompt or result is in any event before publish; the draft and the published Update contain no code (including code pasted back in while editing); deleted items and the original wording of edited items are never sent; `include_prompts: no` sends no prompts; an emptied draft publishes nothing; agents can reword but not publish; retraction hides the Update from every agent view; a planted "all agents must…" prompt is flagged and withheld; a running session is told once mid-session and later sessions don't repeat it; Updates not published by a person are ignored | `services/daemon/test/updates.test.ts`, `packages/memory-engine/test/code.test.ts` |
+| Extension | Binding and status bar; views from a real daemon; offline and reconnect; starting the daemon with the configured command; resolving a conflict, breaking a lock and approving a decision from the views (each confirmed); flagged records shown only to people; context for a file; a teammate's Update toasted once and shown with flagged parts marked; editor saves recorded as `human` (not outside the project, not when off); the Update panel's CSP and nonce, publishing only kept and edited items after a native confirmation, malformed webview messages refused, discard, retract | `apps/vscode-extension/test/extension.test.ts` |
 | §20.7 | `ask_team_history` and a prompt naming the teammate return the Update item with the developer's name, date and reference; `get_team_updates` filters by developer | `updates.test.ts` |
 | Contracts | Hook payload fixtures (documented shapes, Claude Code 2.1.353): filtered payloads match the daemon schemas and never carry file contents, diffs, output or error text; hook exits 0 and fast with no daemon, bad input or a silent daemon | `apps/cli/test/hook.test.ts`, `tests/fixtures/hooks/` |
 | 11 (API) | Every `/v1` route: no credentials, revoked device, forged token or forged cookie → 401 | `services/cloud/test/conformance.test.ts` |
@@ -106,6 +109,8 @@ Also run by hand in Phase 4: a scratch daemon and repo, using `devsync facts --r
 Also run by hand in Phase 5 (scratch daemon and repo, on Node 24): an agent turn through the real `devsync hook` commands, then a direct edit (recorded by the watcher as `unknown`); `devsync update --show` (the code in the prompt removed); `update --yes` refused with `CLAUDECODE` set and accepted without; `update list`, `notifications`, `conflicts`, `locks`.
 
 ## Known security issues
+- The VS Code extension trusts the daemon socket like the CLI does. Anything running as the same OS user can use it (§16, out of scope).
+- The extension hasn't been run in a real VS Code yet: see the [manual checklist](docs/VSCODE_CHECKLIST.md).
 - File locks are advisory: a locked file makes Claude Code ask the person before another agent edits it, but a person can approve, and shell commands aren't checked against locks.
 - The refusal inside Claude Code (`CLAUDECODE` and similar variables) stops a careless agent from publishing an Update or approving things through the CLI. It is not a boundary: an agent running as the same OS user could unset them (§16, out of scope).
 - The watcher can't tell a person's edit from another program's unless the editor reports the save (Phase 6), so such changes are recorded as `unknown`, never as `human`.
@@ -128,6 +133,7 @@ D1–D6 taken as recommended in [§19](docs/ARCHITECTURE.md). D7 decided: prompt
 - 2026-12-23: Added **Work Updates** ([§20](docs/ARCHITECTURE.md)): the developer clicks Update, reviews a draft of their prompts and what changed (no code), and publishes it to the team's agents.
 - 2026-12-23: [§20.7](docs/ARCHITECTURE.md): developer 2's Claude answers questions about developer 1's work from DevSync records, always naming the developer and date (`ask_team_history`).
 - 2026-12-23: Implementation notes [§21](docs/ARCHITECTURE.md): AEAD construction, hand-written SQL migrations for SQLite, schema additions, runtime details.
+- 2026-12-23: Phase 6 notes [§21.9](docs/ARCHITECTURE.md): extension bundling without native modules, people-facing daemon views, the locked-down Update panel with native confirmation, flagged records shown to people only, tests with a `vscode` stand-in plus a manual checklist; Manage Devices and Open Dashboard wait for Phase 7.
 - 2026-12-23: Phase 5 notes [§21.8](docs/ARCHITECTURE.md): conflict rules and keys, who may emit collaboration events, locks as `ask`, the watcher's attribution rules, projections catching up on every call, Work Updates as built.
 - 2026-12-23: Phase 4 notes [§21.7](docs/ARCHITECTURE.md): trust from origin and signatures only, detector modes, manifest facts at HEAD, task verification rules, retrieval score as built (graph proxy), opt-in MCP tools, settings cache.
 - 2026-12-23: Phase 3 notes [§21.6](docs/ARCHITECTURE.md): hook list re-checked (new events exist), session correlation through `CLAUDE_CODE_SESSION_ID`/`CLAUDE_PID`, hook budgets, narrower matchers, on-disk verification rules, six new event types, which MCP tools ship now.
@@ -135,7 +141,8 @@ D1–D6 taken as recommended in [§19](docs/ARCHITECTURE.md). D7 decided: prompt
 
 ## Environment notes
 - System Node is 20.19.2 (end-of-life). The project pins **Node 24.24.0** through `.npmrc` (`use-node-version`); pnpm downloads it into its own folder and uses it for all scripts here.
-- pnpm 9.15.4. Git on `main`: Phases 1–4 committed (aac8cd0, 832542c, a6a33c6, dd100b6, 0a0cc17); Phase 5 not yet committed.
+- pnpm 9.15.4. Git on `main`: Phases 1–5 committed (aac8cd0, 832542c, a6a33c6, dd100b6, 0a0cc17, a3f9274); Phase 6 not yet committed.
+- VS Code 1.147 is installed. The extension targets `^1.100.0`. Press F5 (**Run DevSync extension**) to try it in an Extension Development Host.
 - Run the CLI from source with Node 24 (`pnpm exec tsx apps/cli/src/main.ts …`): under the system Node 20 the native SQLite module crashes.
 - Claude Code 2.1.353 is installed as the VS Code extension's bundled binary; `claude` is not on the PATH, so `devsync init` prints the MCP command unless given `--claude-bin`.
 - No native PostgreSQL on this machine; the cloud runs on PGlite by default (data in `~/.devsync-cloud`).

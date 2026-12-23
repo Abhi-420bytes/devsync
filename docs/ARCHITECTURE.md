@@ -865,3 +865,28 @@ The local schema relies on CHECK constraints, FTS5 virtual tables, append-only a
   - Retraction removes the Update from every agent view and from search.
 - **Questions about a teammate's work (§20.7).** `ask_team_history` and history prompts include matching Update items first, each naming the developer, the date and the Update's reference.
 - **CLI:** `update [--show|--yes|--file] | update list|discard|retract`, `notifications`, `conflicts [resolve|dismiss|ack]`, `locks [break]`.
+
+### 21.9 VS Code extension (Phase 6)
+- **Package `apps/vscode-extension`** (`devsync-vscode`) is bundled by esbuild into one CommonJS file, `dist/extension.cjs` (about 52 KiB), with `vscode` left external.
+  - Its only DevSync code is the daemon's socket client (`@devsync/daemon/client`, `/paths`). The build fails if SQLite, `db-local` or any native module would be bundled (§2).
+  - `@devsync/core` is marked `sideEffects: false`, so its logger (pino) is left out of the bundle.
+- **Connection.** The extension checks whether the socket is closed before each call and reconnects, and each call has a 30 s limit. Otherwise a call on a closed socket would hang. The views show "daemon not running" until the daemon answers.
+  - **Start daemon** runs the person's configured command (`devsync.cliPath` + `devsync.cliArgs` + `daemon`) detached, so the daemon outlives VS Code. Nothing is downloaded.
+  - **Connect Claude Code** runs `devsync init` in a visible terminal.
+- **Workspace and project.** A project belongs to a workspace folder when either path contains the other. Paths are compared after resolving symlinks.
+- **Views** (one activity-bar container): Overview (identity, project, counts, settings), Agents, Activity, Tasks, Memory, Decisions, Conflicts & Locks, Updates, Members. They refresh every `devsync.refreshSeconds` (default 15 s) and after each action.
+  - Agent and teammate text appears only as plain labels, descriptions and tooltips, never as trusted Markdown.
+  - Records open as read-only documents under the `devsync:` scheme. Agent text is put inside a code fence longer than any run of backticks in the text, so it can't close the fence.
+  - Flagged (UNTRUSTED) records and flagged Update items are shown **to people only**, in their own group and marked "withheld from agents" (§11.4).
+- **Daemon methods added for people:** `agents.list`, `changes.list`, `members.list`, `memory.search` (with `flagged`), `context.forFile`, `update.get`.
+  - `update.publish` also accepts structured `edits`, and gives the same result as edited text.
+  - `lock.list` returns refs and holder labels. `update.list` marks the caller's own Updates.
+  - These return data, not prompt text, and go through the same authorization as everything else.
+- **Update review panel.**
+  - *Lockdown.* A webview with a Content-Security-Policy (`default-src 'none'`, styles from the extension only, scripts only with a per-load nonce). It has no inline code, and the draft arrives only by `postMessage`. The panel script builds the form with `textContent` and `value` only, never `innerHTML`.
+  - *Check.* Messages from the webview are checked for shape before use, and the daemon validates them again.
+  - *Confirmation.* Publishing and discarding are confirmed in a native modal dialog outside the webview, so a compromised webview can't publish on its own.
+- **Editor saves.** `onDidSaveTextDocument` sends `editor.saved` (real path) for files inside the bound project, so the watcher records the change as `human` (Test 6). It can be turned off with `devsync.reportEditorSaves`.
+- **Notifications** poll `notifications.list`. The first check for a project only records a starting point, so history isn't replayed. Each notification is shown once, at most 3 toasts per check.
+- **Not in Phase 6:** *Manage Devices* and *Open Dashboard* need the web dashboard (Phase 7).
+- **Tests.** The extension tests run the unchanged extension under Vitest, with a recording stand-in for `vscode` aliased in `vitest.config.ts`, against a real daemon, hooks and git repository. Running inside a real VS Code (`@vscode/test-electron`) would need a separate VS Code download; that is covered by the manual checklist ([docs/VSCODE_CHECKLIST.md](VSCODE_CHECKLIST.md)) and can be automated in Phase 9.

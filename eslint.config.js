@@ -3,7 +3,7 @@ import globals from 'globals';
 import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
-  { ignores: ['**/node_modules/**', '**/dist/**', '**/coverage/**'] },
+  { ignores: ['**/node_modules/**', '**/dist/**', '**/coverage/**', '**/*.vsix'] },
   js.configs.recommended,
   ...tseslint.configs.strict,
   {
@@ -20,6 +20,11 @@ export default tseslint.config(
         },
       ],
     },
+  },
+  {
+    // The Work Update panel's script runs in a VS Code webview (a browser), not in Node.
+    files: ['apps/vscode-extension/media/**/*.js'],
+    languageOptions: { globals: { ...globals.browser, acquireVsCodeApi: 'readonly' }, sourceType: 'script' },
   },
   {
     files: ['**/test/**', 'tests/**'],

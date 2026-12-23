@@ -436,6 +436,22 @@ export class UpdateService {
     }));
   }
 
+  /** One Update in full, for people: flagged parts are included and marked (agents never get them). */
+  detail(projectId: string, ref: string, selfUserId: string, nameOf: (userId: string) => string) {
+    const p = this.deps.openProject(projectId);
+    const needle = ref.trim().toLowerCase().replace(/^u-/, '');
+    const u = p.collab.updates({ includeRetracted: true, limit: 500 }).find((x) => /^[0-9a-f]{6,32}$/.test(needle) && x.id.replace(/-/g, '').endsWith(needle));
+    if (!u) throw notFound('Update');
+    const pl = u.payload as UpdatePayload;
+    const reasons = (item: number | 'note' | 'headline') => u.flags.find((f) => f.item === item)?.reasons ?? null;
+    return {
+      ref: updateRef(u.id), author: nameOf(u.authorUserId), mine: u.authorUserId === selfUserId, status: u.status, publishedAt: u.publishedAt, headline: pl.headline, headlineFlags: reasons('headline'),
+      branch: pl.branch, commits: pl.commits, range: pl.range, includePrompts: pl.include_prompts,
+      items: pl.items.map((it, i) => ({ asked: pl.include_prompts ? it.asked : null, result: it.result, files: it.files, checks: it.checks, flags: reasons(i) })),
+      note: pl.note, noteFlags: reasons('note'), summary: pl.summary,
+    };
+  }
+
   // ── Rendering for agents (§20.4) ──────────────────────────────────────────────────────
 
   private async exists(repoRoot: string, sha: string | null): Promise<boolean> {

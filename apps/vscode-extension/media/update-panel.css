@@ -1,0 +1,17 @@
+body { font-family: var(--vscode-font-family); font-size: var(--vscode-font-size); color: var(--vscode-foreground); padding: 0 16px 24px; max-width: 860px; }
+h1 { font-size: 1.4em; font-weight: 600; }
+h2 { font-size: 1.1em; font-weight: 600; margin-top: 24px; }
+label { display: block; margin: 12px 0 4px; font-weight: 600; }
+label.inline { display: inline-flex; gap: 6px; align-items: center; font-weight: normal; }
+input[type="text"], textarea { width: 100%; box-sizing: border-box; padding: 6px; color: var(--vscode-input-foreground); background: var(--vscode-input-background); border: 1px solid var(--vscode-input-border, transparent); font-family: inherit; font-size: inherit; }
+textarea { resize: vertical; }
+textarea:disabled { opacity: 0.5; }
+.item { border: 1px solid var(--vscode-panel-border); border-radius: 4px; padding: 8px 12px 12px; margin-top: 16px; }
+.item.dropped { opacity: 0.45; }
+.item-head { font-weight: 600; }
+.muted { color: var(--vscode-descriptionForeground); margin: 6px 0; }
+.error, .status { color: var(--vscode-errorForeground); }
+.actions { display: flex; gap: 8px; margin-top: 20px; flex-wrap: wrap; }
+button { padding: 6px 14px; border: none; border-radius: 2px; cursor: pointer; color: var(--vscode-button-secondaryForeground); background: var(--vscode-button-secondaryBackground); font-family: inherit; }
+button.primary { color: var(--vscode-button-foreground); background: var(--vscode-button-background); }
+button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }

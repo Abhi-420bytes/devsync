@@ -1,0 +1,333 @@
+{
+  "name": "devsync-vscode",
+  "displayName": "DevSync AI",
+  "description": "See what your team's Claude Code agents are doing, get warned about conflicts, and share Work Updates.",
+  "version": "0.1.0",
+  "private": true,
+  "publisher": "devsync",
+  "license": "UNLICENSED",
+  "type": "module",
+  "main": "./dist/extension.cjs",
+  "engines": {
+    "vscode": "^1.100.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished",
+    "workspaceContains:.git"
+  ],
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "devsync.refresh",
+        "title": "Refresh",
+        "category": "DevSync",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "devsync.menu",
+        "title": "Show Menu",
+        "category": "DevSync"
+      },
+      {
+        "command": "devsync.startDaemon",
+        "title": "Start Daemon",
+        "category": "DevSync"
+      },
+      {
+        "command": "devsync.signIn",
+        "title": "Sign In",
+        "category": "DevSync"
+      },
+      {
+        "command": "devsync.signOut",
+        "title": "Sign Out",
+        "category": "DevSync"
+      },
+      {
+        "command": "devsync.bindProject",
+        "title": "Bind Project",
+        "category": "DevSync"
+      },
+      {
+        "command": "devsync.switchProject",
+        "title": "Switch Project",
+        "category": "DevSync"
+      },
+      {
+        "command": "devsync.initClaude",
+        "title": "Connect Claude Code (devsync init)",
+        "category": "DevSync"
+      },
+      {
+        "command": "devsync.getContext",
+        "title": "Get Context for Current File",
+        "category": "DevSync"
+      },
+      {
+        "command": "devsync.searchMemory",
+        "title": "Search Memory",
+        "category": "DevSync",
+        "icon": "$(search)"
+      },
+      {
+        "command": "devsync.showConflicts",
+        "title": "Show Conflicts",
+        "category": "DevSync"
+      },
+      {
+        "command": "devsync.publishUpdate",
+        "title": "Publish Update",
+        "category": "DevSync",
+        "icon": "$(cloud-upload)"
+      },
+      {
+        "command": "devsync.retractUpdate",
+        "title": "Retract Update",
+        "category": "DevSync"
+      },
+      {
+        "command": "devsync.resolveConflict",
+        "title": "Resolve Conflict…",
+        "category": "DevSync"
+      },
+      {
+        "command": "devsync.breakLock",
+        "title": "Break Lock…",
+        "category": "DevSync"
+      },
+      {
+        "command": "devsync.approveDecision",
+        "title": "Approve Decision…",
+        "category": "DevSync"
+      },
+      {
+        "command": "devsync.rejectDecision",
+        "title": "Reject Decision…",
+        "category": "DevSync"
+      },
+      {
+        "command": "devsync.openUpdate",
+        "title": "Open Update",
+        "category": "DevSync"
+      },
+      {
+        "command": "devsync.openMemory",
+        "title": "Open Record",
+        "category": "DevSync"
+      },
+      {
+        "command": "devsync.openFile",
+        "title": "Open File",
+        "category": "DevSync"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "devsync",
+          "title": "DevSync",
+          "icon": "media/devsync.svg"
+        }
+      ]
+    },
+    "views": {
+      "devsync": [
+        {
+          "id": "devsync.overview",
+          "name": "Overview"
+        },
+        {
+          "id": "devsync.agents",
+          "name": "Agents"
+        },
+        {
+          "id": "devsync.activity",
+          "name": "Activity"
+        },
+        {
+          "id": "devsync.tasks",
+          "name": "Tasks",
+          "visibility": "collapsed"
+        },
+        {
+          "id": "devsync.memory",
+          "name": "Memory"
+        },
+        {
+          "id": "devsync.decisions",
+          "name": "Decisions",
+          "visibility": "collapsed"
+        },
+        {
+          "id": "devsync.conflicts",
+          "name": "Conflicts & Locks"
+        },
+        {
+          "id": "devsync.updates",
+          "name": "Updates"
+        },
+        {
+          "id": "devsync.members",
+          "name": "Members",
+          "visibility": "collapsed"
+        }
+      ]
+    },
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "devsync.openUpdate",
+          "when": "false"
+        },
+        {
+          "command": "devsync.openMemory",
+          "when": "false"
+        },
+        {
+          "command": "devsync.openFile",
+          "when": "false"
+        },
+        {
+          "command": "devsync.retractUpdate",
+          "when": "false"
+        },
+        {
+          "command": "devsync.resolveConflict",
+          "when": "false"
+        },
+        {
+          "command": "devsync.breakLock",
+          "when": "false"
+        },
+        {
+          "command": "devsync.approveDecision",
+          "when": "false"
+        },
+        {
+          "command": "devsync.rejectDecision",
+          "when": "false"
+        },
+        {
+          "command": "devsync.menu",
+          "when": "false"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "devsync.refresh",
+          "when": "view == devsync.overview",
+          "group": "navigation"
+        },
+        {
+          "command": "devsync.publishUpdate",
+          "when": "view == devsync.updates",
+          "group": "navigation"
+        },
+        {
+          "command": "devsync.searchMemory",
+          "when": "view == devsync.memory",
+          "group": "navigation"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "devsync.resolveConflict",
+          "when": "view == devsync.conflicts && viewItem == conflict"
+        },
+        {
+          "command": "devsync.breakLock",
+          "when": "view == devsync.conflicts && viewItem == lock"
+        },
+        {
+          "command": "devsync.approveDecision",
+          "when": "view == devsync.decisions && viewItem == decision.proposed"
+        },
+        {
+          "command": "devsync.rejectDecision",
+          "when": "view == devsync.decisions && viewItem == decision.proposed"
+        },
+        {
+          "command": "devsync.retractUpdate",
+          "when": "view == devsync.updates && viewItem == update.mine"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "devsync.getContext",
+          "group": "navigation@90",
+          "when": "resourceScheme == file"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "devsync.getContext",
+          "group": "navigation@90",
+          "when": "resourceScheme == file && !explorerResourceIsFolder"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "DevSync",
+      "properties": {
+        "devsync.cliPath": {
+          "type": "string",
+          "default": "devsync",
+          "description": "The devsync command, used to start the daemon and to run `devsync init`.",
+          "scope": "machine"
+        },
+        "devsync.cliArgs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Arguments put before the subcommand (for a development checkout: the path to apps/cli/src/main.ts when devsync.cliPath is tsx).",
+          "scope": "machine"
+        },
+        "devsync.home": {
+          "type": "string",
+          "default": "",
+          "description": "DevSync's data folder. Empty: $DEVSYNC_HOME or ~/.devsync.",
+          "scope": "machine"
+        },
+        "devsync.cloudUrl": {
+          "type": "string",
+          "default": "http://localhost:8787",
+          "description": "DevSync Cloud address used when signing in."
+        },
+        "devsync.refreshSeconds": {
+          "type": "number",
+          "default": 15,
+          "minimum": 5,
+          "description": "How often the views and notifications refresh."
+        },
+        "devsync.reportEditorSaves": {
+          "type": "boolean",
+          "default": true,
+          "description": "Tell DevSync when you save a file, so your edits are recorded as yours rather than as 'unknown'."
+        },
+        "devsync.notifications": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show toasts for conflicts, blockers, messages and teammates' Work Updates."
+        }
+      }
+    }
+  },
+  "devDependencies": {
+    "@devsync/core": "workspace:^",
+    "@devsync/db-local": "workspace:^",
+    "@devsync/shared-types": "workspace:^",
+    "@types/vscode": "~1.100.0",
+    "esbuild": "0.28.2"
+  },
+  "dependencies": {
+    "@devsync/daemon": "workspace:^"
+  }
+}

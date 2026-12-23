@@ -1,0 +1,11 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Build DevSync extension",
+      "type": "shell",
+      "command": "pnpm --filter devsync-vscode build",
+      "problemMatcher": []
+    }
+  ]
+}

@@ -54,6 +54,28 @@ importers:
         specifier: workspace:*
         version: link:../../packages/shared-types
 
+  apps/vscode-extension:
+    dependencies:
+      '@devsync/daemon':
+        specifier: workspace:^
+        version: link:../../services/daemon
+    devDependencies:
+      '@devsync/core':
+        specifier: workspace:^
+        version: link:../../packages/core
+      '@devsync/db-local':
+        specifier: workspace:^
+        version: link:../../packages/db-local
+      '@devsync/shared-types':
+        specifier: workspace:^
+        version: link:../../packages/shared-types
+      '@types/vscode':
+        specifier: ~1.100.0
+        version: 1.100.0
+      esbuild:
+        specifier: 0.28.2
+        version: 0.28.2
+
   packages/auth:
     dependencies:
       '@devsync/core':
@@ -711,6 +733,9 @@ packages:
 
   '@types/pg@8.23.1':
     resolution: {integrity: sha512-fKVHpikPdg4GKks3JuLEhvwSyvwzF23hnabPy6DD8ljVbC7+6J5dQzdv4arV6jqq57djnMgs1HKBxX4P8aBI3A==}
+
+  '@types/vscode@1.100.0':
+    resolution: {integrity: sha512-4uNyvzHoraXEeCamR3+fzcBlh7Afs4Ifjs4epINyUX/jvdk0uzLnwiDY35UKDKnkCHP5Nu3dljl2H8lR6s+rQw==}
 
   '@typescript-eslint/eslint-plugin@8.77.0':
     resolution: {integrity: sha512-qmuBlHsAtV301V38eoukXa5A61kTrAk3RCl0CDdoHryCo3z0Sq0+o8KqtYoLFSX5BtSYprI8BabtDa9CYXjyLA==}
@@ -2167,6 +2192,8 @@ snapshots:
       '@types/node': 24.19.5
       pg-protocol: 1.16.1
       pg-types: 2.2.0
+
+  '@types/vscode@1.100.0': {}
 
   '@typescript-eslint/eslint-plugin@8.77.0(@typescript-eslint/parser@8.77.0(eslint@10.17.0)(typescript@5.9.3))(eslint@10.17.0)(typescript@5.9.3)':
     dependencies:

@@ -17,10 +17,11 @@ import { CloudClient, cloudFetch, validateCloudUrl } from './cloud-client.js';
 import { currentBranch, fileChangedPayload, repoRelative, type ObservedChange } from './claude/files.js';
 import { Names } from './claude/views.js';
 import { collabProjection } from './collab/projection.js';
-import { CollabService } from './collab/service.js';
+import { CollabService, lockRef } from './collab/service.js';
 import { knowledgeProjection } from './knowledge/projection.js';
 import { KnowledgeService } from './knowledge/service.js';
 import { UpdateService, draftText, parseDraftText } from './updates/service.js';
+import { PeopleViews } from './people.js';
 import { RepoWatcher } from './watcher.js';
 import { projectDbPath, type DaemonPaths } from './paths.js';
 import { repoFingerprint } from './repo.js';
@@ -70,16 +71,38 @@ const SettingsUpdate = z.strictObject({
   promptRetentionDays: z.int().min(0).max(365).optional(),
 });
 const DecideParams = z.strictObject({ projectId: z.uuid(), ref: z.string().min(4).max(64), verdict: z.enum(['approved', 'rejected']) });
+const DraftEditsParams = z.strictObject({
+  headline: z.string().max(200).optional(),
+  includePrompts: z.boolean().optional(),
+  note: z.string().max(2000).nullable().optional(),
+  items: z.array(z.strictObject({ n: z.int().min(1).max(50), asked: z.string().max(4000).nullable(), result: z.string().max(600).nullable() })).max(50).optional(),
+  summary: z.strictObject({
+    tasks_done: z.array(z.string().max(300)).max(50), tasks_open: z.array(z.string().max(300)).max(50), blockers: z.array(z.string().max(500)).max(50),
+  }).optional(),
+});
 const UpdatePublishParams = z.strictObject({
   projectId: z.uuid(),
   /** The edited draft text (from $EDITOR); without it the draft is published as built. */
   text: z.string().max(256 * 1024).optional(),
+  /** Structured edits (the VS Code review panel). */
+  edits: DraftEditsParams.optional(),
 });
 const UpdateRefParams = z.strictObject({ projectId: z.uuid(), ref: z.string().min(4).max(64) });
 const SinceParams = z.strictObject({ projectId: z.uuid(), since: z.iso.datetime({ offset: true }).optional() });
 const ConflictResolveParams = z.strictObject({
   projectId: z.uuid(), ref: z.string().min(4).max(64), status: z.enum(['resolved', 'dismissed', 'acknowledged']), note: z.string().max(1000).optional(),
 });
+const ChangesParams = z.strictObject({ projectId: z.uuid(), path: z.string().min(1).max(1024).optional(), limit: z.int().min(1).max(500).optional() });
+const MemoryParams = z.strictObject({ projectId: z.uuid(), query: z.string().max(500).optional(), flagged: z.boolean().optional(), limit: z.int().min(1).max(200).optional() });
+
+/** The real path of a file (its folder resolved): editors may report paths through a symlink (on macOS, /var is /private/var). */
+function realPathOf(path: string): string {
+  try {
+    return join(realpathSync(dirname(path)), basename(path));
+  } catch {
+    return path;
+  }
+}
 const EditorSavedParams = z.strictObject({ path: z.string().min(1).max(4096) });
 const DecisionListParams = z.strictObject({ projectId: z.uuid(), status: z.enum(['proposed', 'approved', 'rejected', 'superseded']).optional() });
 
@@ -118,6 +141,7 @@ export class DaemonService implements ProjectAccess {
   readonly knowledge: KnowledgeService;
   readonly collab: CollabService;
   readonly updates: UpdateService;
+  private readonly people: PeopleViews;
   readonly watcher: RepoWatcher | null;
   private readonly editorSaves = new Map<string, number>();
   private sweeper: NodeJS.Timeout | null = null;
@@ -141,6 +165,7 @@ export class DaemonService implements ProjectAccess {
     });
     this.collab = new CollabService({ openProject: (id) => this.handle(id), knowledge: this.knowledge, log });
     this.updates = new UpdateService({ openProject: (id) => this.handle(id), binding: (id) => this.control.getBinding(id), log });
+    this.people = new PeopleViews({ openProject: (id) => this.handle(id), knowledge: this.knowledge });
     this.watcher = opts.watch
       ? new RepoWatcher({
         agentBusy: (id) => this.claude.busy(id),
@@ -262,10 +287,11 @@ export class DaemonService implements ProjectAccess {
       return { draft, text: draftText(draft) };
     },
     'update.publish': (p) => {
-      const { projectId, text } = parse(UpdatePublishParams, p);
+      const { projectId, text, edits: structured } = parse(UpdatePublishParams, p);
       this.project(projectId, 'update.publish');
       const { identity, principal } = this.principal();
-      const edits = text === undefined ? null : parseDraftText(text);
+      if (text !== undefined && structured) throw new DevSyncError('invalid_input', 'Give the edited text or structured edits, not both');
+      const edits = structured ?? (text === undefined ? null : parseDraftText(text));
       if (text !== undefined && edits === null) throw new DevSyncError('invalid_input', 'The draft is empty; nothing was published');
       return this.updates.publish(projectId, { ...principal, deviceId: identity.deviceId }, edits);
     },
@@ -279,13 +305,41 @@ export class DaemonService implements ProjectAccess {
     'update.list': (p) => {
       const { projectId } = parse(ProjectId, p);
       this.project(projectId, 'project.read');
-      const names = this.control.members(projectId);
-      return this.updates.list(projectId, { limit: 50 }).map((u) => ({ ...u, author: names.find((m) => m.userId === u.author)?.displayName ?? u.author }));
+      const v = this.peopleViewFor(projectId);
+      return this.updates.list(projectId, { limit: 50 }).map((u) => ({ ...u, author: v.names.of(u.author), authorUserId: u.author, mine: u.author === v.selfUserId }));
     },
     'update.retract': (p) => {
       const { projectId, ref } = parse(UpdateRefParams, p);
       this.project(projectId, 'update.publish');
       return this.updates.retract(projectId, this.principal().principal, ref);
+    },
+    'update.get': (p) => {
+      const { projectId, ref } = parse(UpdateRefParams, p);
+      const v = this.peopleViewFor(projectId);
+      return this.updates.detail(projectId, ref, v.selfUserId, (id) => v.names.of(id));
+    },
+    // ── Views for people (VS Code extension, dashboard) ──
+    'agents.list': (p) => this.people.agents(this.peopleViewFor(parse(ProjectId, p).projectId)),
+    'changes.list': (p) => {
+      const { projectId, path, limit } = parse(ChangesParams, p);
+      return this.people.changes(this.peopleViewFor(projectId), { path, limit: limit ?? 50 });
+    },
+    'members.list': (p) => {
+      const v = this.peopleViewFor(parse(ProjectId, p).projectId);
+      return v.names.members.map((m) => ({ userId: m.userId, name: v.names.of(m.userId), role: m.role, active: m.active, me: m.userId === v.selfUserId }));
+    },
+    'memory.search': (p) => {
+      const { projectId, query, flagged, limit } = parse(MemoryParams, p);
+      return this.people.memory(this.peopleViewFor(projectId), { query, flagged, limit: limit ?? 50 });
+    },
+    'context.forFile': async (p) => {
+      const { path } = parse(EditorSavedParams, p);
+      const real = realPathOf(path);
+      const b = this.bindingForPath(real);
+      if (!b) throw notFound('Project');
+      const rel = await repoRelative(b.repoRoot, b.repoRoot, real);
+      if (!rel) throw notFound('File');
+      return { projectId: b.projectId, path: rel, text: this.people.contextForFile(this.peopleViewFor(b.projectId), rel) };
     },
     // ── Collaboration, for people ──
     'notifications.list': (p) => {
@@ -305,7 +359,8 @@ export class DaemonService implements ProjectAccess {
     },
     'lock.list': (p) => {
       const { projectId } = parse(ProjectId, p);
-      return this.project(projectId, 'project.read').collab.activeLocks(new Date().toISOString());
+      const proj = this.project(projectId, 'project.read');
+      return proj.collab.activeLocks(new Date().toISOString()).map((l) => ({ ...l, ref: lockRef(l.lockId), holder: proj.activity.session(l.holderSessionId)?.agentLabel ?? null }));
     },
     'lock.break': (p) => {
       const { projectId, ref } = parse(UpdateRefParams, p);
@@ -315,13 +370,7 @@ export class DaemonService implements ProjectAccess {
     /** The editor saved a file (VS Code extension): the watcher attributes the change to the person. */
     'editor.saved': async (p) => {
       const { path } = parse(EditorSavedParams, p);
-      // Match on the real path: the editor may report it through a symlink (on macOS, /var is /private/var).
-      let real = path;
-      try {
-        real = join(realpathSync(dirname(path)), basename(path));
-      } catch {
-        // The folder is gone: the path is used as given.
-      }
+      const real = realPathOf(path);
       const b = this.bindingForPath(real);
       if (!b) return { ok: false };
       this.project(b.projectId, 'memory.write');
@@ -651,6 +700,12 @@ export class DaemonService implements ProjectAccess {
   }
 
   /** A view for people (CLI, extension): no Claude session. */
+  /** A people view after checking the caller may read the project, with projections caught up. */
+  private peopleViewFor(projectId: string) {
+    this.project(projectId, 'project.read').projections.catchUp();
+    return this.peopleView(projectId);
+  }
+
   private peopleView(projectId: string) {
     const { identity, principal } = this.principal();
     const b = this.control.getBinding(projectId);
