@@ -599,6 +599,111 @@ REVOKE ALL ON FUNCTION app_org_counts(uuid), app_use_events(uuid, int, bigint) F
 GRANT EXECUTE ON FUNCTION app_org_counts(uuid), app_use_events(uuid, int, bigint) TO devsync_app;
 `,
   },
+  {
+    // Phase 10: teams. A team is a group of organization members; a team granted a role on a project gives that role
+    // to every member. A person's project role is the highest of: org OWNER (recovery), direct membership, team grants.
+    // project_role_of is the one place this is decided; RLS, access checks, key holders and revocation all use it.
+    id: '0005_teams',
+    up: `
+ALTER TABLE teams ADD COLUMN created_at timestamptz NOT NULL DEFAULT now();
+ALTER TABLE teams ADD CONSTRAINT teams_name_length CHECK (length(name) BETWEEN 1 AND 100);
+CREATE UNIQUE INDEX teams_org_name ON teams(org_id, lower(name));
+
+CREATE TABLE team_members (
+  org_id      uuid NOT NULL,
+  team_id     uuid NOT NULL,
+  user_id     uuid NOT NULL,
+  added_by    uuid REFERENCES users(id),
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (team_id, user_id),
+  FOREIGN KEY (org_id, team_id) REFERENCES teams(org_id, id) ON DELETE CASCADE,
+  -- Leaving the organization leaves its teams.
+  FOREIGN KEY (org_id, user_id) REFERENCES organization_members(org_id, user_id) ON DELETE CASCADE
+);
+CREATE INDEX team_members_user ON team_members(user_id);
+
+-- Ownership stays personal: a team can't be granted OWNER.
+CREATE TABLE project_team_grants (
+  org_id      uuid NOT NULL,
+  project_id  uuid NOT NULL,
+  team_id     uuid NOT NULL,
+  role        text NOT NULL CHECK (role IN ('ADMIN', 'DEVELOPER', 'VIEWER')),
+  added_by    uuid REFERENCES users(id),
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (project_id, team_id),
+  FOREIGN KEY (org_id, project_id) REFERENCES projects(org_id, id) ON DELETE CASCADE,
+  FOREIGN KEY (org_id, team_id) REFERENCES teams(org_id, id) ON DELETE CASCADE
+);
+CREATE INDEX project_team_grants_team ON project_team_grants(team_id);
+
+CREATE FUNCTION project_role_rank(p_role text) RETURNS int LANGUAGE sql IMMUTABLE AS $$
+  SELECT CASE p_role WHEN 'OWNER' THEN 4 WHEN 'ADMIN' THEN 3 WHEN 'DEVELOPER' THEN 2 WHEN 'VIEWER' THEN 1 ELSE 0 END
+$$;
+
+-- The highest role this user has on the project, from any source.
+CREATE OR REPLACE FUNCTION project_role_of(p_project uuid, p_user uuid) RETURNS text LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT r.role
+    FROM projects p JOIN organizations o ON o.id = p.org_id
+    CROSS JOIN LATERAL (
+      SELECT 'OWNER' AS role FROM organization_members om
+       WHERE om.org_id = p.org_id AND om.user_id = p_user AND om.role = 'OWNER' AND om.status = 'active'
+      UNION ALL
+      SELECT pm.role FROM project_members pm
+        JOIN organization_members om ON om.org_id = pm.org_id AND om.user_id = pm.user_id AND om.status = 'active'
+       WHERE pm.project_id = p.id AND pm.user_id = p_user AND pm.status = 'active'
+      UNION ALL
+      SELECT g.role FROM project_team_grants g
+        JOIN team_members tm ON tm.team_id = g.team_id AND tm.user_id = p_user
+        JOIN organization_members om ON om.org_id = tm.org_id AND om.user_id = tm.user_id AND om.status = 'active'
+       WHERE g.project_id = p.id
+    ) r
+   WHERE p.id = p_project AND p.deleted_at IS NULL AND o.deleted_at IS NULL
+   ORDER BY project_role_rank(r.role) DESC
+   LIMIT 1
+$$;
+
+-- The caller's role: the same rule, for the signed-in user.
+CREATE OR REPLACE FUNCTION app_project_role(p_project uuid) RETURNS text LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT project_role_of(p_project, app_user_id())
+$$;
+
+ALTER TABLE team_members ENABLE ROW LEVEL SECURITY;
+ALTER TABLE team_members FORCE ROW LEVEL SECURITY;
+ALTER TABLE project_team_grants ENABLE ROW LEVEL SECURITY;
+ALTER TABLE project_team_grants FORCE ROW LEVEL SECURITY;
+-- Teams and their members are visible across the organization; only owners and admins change them.
+CREATE POLICY teams_insert ON teams FOR INSERT TO devsync_app WITH CHECK (app_org_role(org_id) IN ('OWNER', 'ADMIN'));
+CREATE POLICY teams_update ON teams FOR UPDATE TO devsync_app USING (app_org_role(org_id) IN ('OWNER', 'ADMIN')) WITH CHECK (app_org_role(org_id) IN ('OWNER', 'ADMIN'));
+CREATE POLICY teams_delete ON teams FOR DELETE TO devsync_app USING (app_org_role(org_id) IN ('OWNER', 'ADMIN'));
+CREATE POLICY tm_select ON team_members FOR SELECT TO devsync_app USING (app_org_role(org_id) IS NOT NULL);
+CREATE POLICY tm_insert ON team_members FOR INSERT TO devsync_app WITH CHECK (app_org_role(org_id) IN ('OWNER', 'ADMIN'));
+CREATE POLICY tm_delete ON team_members FOR DELETE TO devsync_app USING (app_org_role(org_id) IN ('OWNER', 'ADMIN') OR user_id = app_user_id());
+-- A project's team grants: seen by its members, changed by its owners and admins (never above their own role).
+CREATE POLICY ptg_select ON project_team_grants FOR SELECT TO devsync_app USING (app_project_role(project_id) IS NOT NULL);
+CREATE POLICY ptg_insert ON project_team_grants FOR INSERT TO devsync_app
+  WITH CHECK (app_project_role(project_id) IN ('OWNER', 'ADMIN') AND project_role_rank(role) <= project_role_rank(app_project_role(project_id)));
+CREATE POLICY ptg_update ON project_team_grants FOR UPDATE TO devsync_app
+  USING (app_project_role(project_id) IN ('OWNER', 'ADMIN') AND project_role_rank(role) <= project_role_rank(app_project_role(project_id)))
+  WITH CHECK (app_project_role(project_id) IN ('OWNER', 'ADMIN') AND project_role_rank(role) <= project_role_rank(app_project_role(project_id)));
+CREATE POLICY ptg_delete ON project_team_grants FOR DELETE TO devsync_app
+  USING (app_project_role(project_id) IN ('OWNER', 'ADMIN') AND project_role_rank(role) <= project_role_rank(app_project_role(project_id)));
+GRANT SELECT, INSERT, DELETE ON team_members TO devsync_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON project_team_grants TO devsync_app;
+
+/**
+ * The project grants a team carries, with the role the caller holds on each project (null: none). Adding someone to a
+ * team gives them these roles, so the cloud refuses it unless the caller could grant each one directly.
+ */
+CREATE FUNCTION app_team_grants(p_team uuid) RETURNS TABLE (project_id uuid, role text, my_role text)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT g.project_id, g.role, app_project_role(g.project_id)
+    FROM project_team_grants g JOIN teams t ON t.id = g.team_id
+   WHERE g.team_id = p_team AND app_org_role(t.org_id) IS NOT NULL
+$$;
+REVOKE ALL ON FUNCTION app_team_grants(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app_team_grants(uuid), project_role_rank(text) TO devsync_app;
+`,
+  },
 ];
 
 /** Apply pending migrations as the schema owner, each in its own transaction. Returns the ids applied. */

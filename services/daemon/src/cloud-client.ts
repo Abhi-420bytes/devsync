@@ -91,6 +91,14 @@ export class CloudClient {
     return this.refreshing;
   }
 
+  /**
+   * Wait for a refresh in flight. The cloud rotates the refresh token on use: stopping before the new one is saved
+   * would leave the old one on disk, and presenting it again looks like token theft (the device gets revoked).
+   */
+  async settle(): Promise<void> {
+    await this.refreshing?.catch(() => undefined);
+  }
+
   /** Seed with the access token returned at login so the first call doesn't need a refresh. */
   setAccessToken(token: string, expiresIn: number): void {
     this.access = { token, expiresAt: Date.now() + (expiresIn - 30) * 1000 };

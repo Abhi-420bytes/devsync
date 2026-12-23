@@ -494,4 +494,38 @@ describe('roles and revocation at the sync level (Test 17)', () => {
     await expect(bob.client.call('mcp.attach', { cwd: bob.repo })).rejects.toMatchObject({ code: 'not_found' });
     await until(async () => (await status(alice)).keyEpoch === 3, 'Alice rotates after the removal');
   });
+
+  it('access through a team: a member keeps syncing on the team alone, and leaving the team rotates the key without them (Phase 10)', async () => {
+    const carol = devs.find((d) => d.user.email === 'carol@team.test')!;
+    const orgId = (await t.cloud.deps.owner.query<{ org_id: string }>('SELECT org_id FROM projects WHERE id = $1', [projectId]))[0]!.org_id;
+    const team = await t.call('POST', `/v1/orgs/${orgId}/teams`, { cookie: alice.user.cookie, body: { name: 'Backend' } });
+    expect(team.status).toBe(201);
+    expect((await t.call('PUT', `/v1/orgs/${orgId}/teams/${team.json.id}/members/${carol.user.id}`, { cookie: alice.user.cookie })).status).toBe(204);
+    expect((await t.call('PUT', `/v1/projects/${projectId}/teams/${team.json.id}`, { cookie: alice.user.cookie, body: { role: 'DEVELOPER' } })).status).toBe(200);
+    // Carol's direct membership goes; the team still gives her DEVELOPER.
+    expect((await t.call('DELETE', `/v1/projects/${projectId}/members/${carol.user.id}`, { cookie: alice.user.cookie })).status).toBe(204);
+    await carol.client.call('membership.refresh');
+    await mark(alice, 'A2', 'team-access');
+    let end = Date.now() + 20_000;
+    while (!(await hasMark(carol, 'team-access'))) {
+      if (Date.now() > end) throw new Error(`Carol did not receive through the team: ${JSON.stringify(await status(carol))}`);
+      await alice.client.call('sync.now', { projectId });
+      await carol.client.call('sync.now', { projectId }).catch(() => undefined);
+    }
+    expect((await status(alice)).keyEpoch).toBe(3);
+
+    // Leaving the team is losing access: her daemon locks the project and Alice's rotates past her device.
+    expect((await t.call('DELETE', `/v1/orgs/${orgId}/teams/${team.json.id}/members/${carol.user.id}`, { cookie: alice.user.cookie })).status).toBe(204);
+    end = Date.now() + 10_000;
+    while ((await carol.client.call<unknown[]>('project.list')).some((p) => (p as { projectId: string }).projectId === projectId && (p as { locked?: boolean }).locked !== true)) {
+      if (Date.now() > end) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    await expect(carol.client.call('mcp.attach', { cwd: carol.repo })).rejects.toMatchObject({ code: 'not_found' });
+    await until(async () => (await status(alice)).keyEpoch === 4, 'Alice rotates after Carol leaves the team');
+    const grants = await t.cloud.deps.owner.query<{ epoch: number }>(
+      'SELECT g.epoch FROM project_key_grants g JOIN devices d ON d.id = g.device_id WHERE g.project_id = $1 AND d.user_id = $2 ORDER BY g.epoch', [projectId, carol.user.id],
+    );
+    expect(grants.map((g) => g.epoch)).not.toContain(4);
+  });
 });

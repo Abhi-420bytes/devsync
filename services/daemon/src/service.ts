@@ -223,6 +223,13 @@ export class DaemonService implements ProjectAccess {
     }
   }
 
+  /** Let a token rotation in flight finish and be saved (call before close). */
+  async settle(): Promise<void> {
+    this.sync.stop();
+    if (this.timer) clearInterval(this.timer);
+    await this.cloud?.settle();
+  }
+
   close(): void {
     this.sync.stop();
     if (this.sweeper) clearInterval(this.sweeper);
@@ -434,15 +441,21 @@ export class DaemonService implements ProjectAccess {
   }
 
   private makeClient(cloudUrl: string, refreshToken: string): CloudClient {
-    return new CloudClient(
+    // Both callbacks can fire late (a request still in flight after logout or a new login). They act only while this
+    // client is the current one, so an old sign-in can't overwrite new credentials or sign out a newer identity.
+    const client: CloudClient = new CloudClient(
       cloudUrl,
       refreshToken,
       (rotated) => {
+        if (this.cloud !== client) return;
         const c = this.secrets.load();
         if (c) this.secrets.save({ ...c, refreshToken: rotated });
       },
-      () => this.onRevoked(),
+      () => {
+        if (this.cloud === client) this.onRevoked();
+      },
     );
+    return client;
   }
 
   /** The cloud refused this device (revoked, or its refresh token was stolen and reused). Lock everything. */

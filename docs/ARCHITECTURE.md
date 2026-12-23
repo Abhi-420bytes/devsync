@@ -1075,7 +1075,7 @@ The local schema relies on CHECK constraints, FTS5 virtual tables, append-only a
   - The Secret Service (Linux) check.
 
 ### 21.13 SaaS readiness (Phase 10, in progress)
-Phase 10 is split into parts. Done so far: several cloud instances, and plan limits with billing notices. Still to come: teams, OAuth sign-in, an SMTP sender, and the recovery key.
+Phase 10 is split into parts. Done so far: several cloud instances, plan limits with billing notices (commit 9375897), and teams. Still to come: OAuth sign-in, an SMTP sender, and the recovery key.
 
 - **Several instances** (`DEVSYNC_CLOUD_MULTI_INSTANCE=1`, which needs `DATABASE_URL`):
   - **Real-time notices.** Each instance LISTENs on the `devsync_sync` channel on its own connection, reconnecting after an error. A push sends `pg_notify('devsync_sync', '<projectId>:<seq>')`. Every instance then wakes its own streams for that project. Device and membership changes were already found by the streams' 2-second re-check, so they need no channel.
@@ -1111,4 +1111,27 @@ Phase 10 is split into parts. Done so far: several cloud instances, and plan lim
   - `services/cloud/test/plans.test.ts` (12): no limits by default; operator token required; projects, members (seat holding, re-invite, rollback on accept) and events (partial accept, idempotent retry not counted); signed delivery without names; stale signatures; retry, backoff and giving up; four dispatchers delivering each notice once; one limit notice per hour; nothing queued without billing.
   - `services/cloud/test/multi-instance.test.ts` (3): a push on one instance reaches a stream on another; a shared login rate limit; `/readyz`. The stream test needs real LISTEN and is skipped under `pg-socket` (one PGlite session).
   - `services/daemon/test/sync.test.ts` (+1): a used-up allowance keeps events in the outbox, and they go through once the plan grows.
+- **Teams** (migration `0005_teams`, `services/cloud/src/modules/teams.ts`):
+  - A team is a named group of organization members (`team_members`). A team can be granted ADMIN, DEVELOPER or VIEWER on a project (`project_team_grants`). Ownership stays personal: OWNER is never a team role.
+  - **One rule, one place.** A person's project role is the highest of: org OWNER (the recovery rule of §4), direct membership, and every team grant. `project_role_of(project, user)` computes it, and `app_project_role` now just calls it for the signed-in user. So these all follow the same rule with no other change:
+    - RLS policies and API access checks (`requireProject`)
+    - the device registry and key holders (`app_project_devices`)
+    - the real-time stream's membership re-check
+    - the daemon's key rotation
+
+    Leaving a team, losing the team's grant, or the team being deleted works exactly like removing a member. Within about 2 seconds the stream tells the daemon `removed`, and the daemon locks the project. An admin's daemon then rotates the key without that person's devices.
+  - **No escalation through teams.** Teams never let anyone hand out more than they could directly:
+    - Granting a team a role on a project needs `role.change` and the right to grant that role (`canGrantRole`, so an ADMIN can grant up to ADMIN). RLS enforces the same ceiling.
+    - Adding someone to a team needs org OWNER or ADMIN. The caller must also be able to grant, on each project, the role the team holds there (`app_team_grants`). An org admin who isn't in a project can't reach it by joining a team, or by adding someone else to one.
+    - Plain org members can only leave a team themselves.
+  - Leaving the organization removes its team memberships (foreign key cascade).
+  - **Where it shows.** The project members list shows everyone with access: the effective role, the direct role (or none), and the teams it comes from. Changing or removing a member there acts only on the direct membership. The dashboard has a Teams tab under each organization (create, add and remove members, delete). The project Members page grants, changes and removes teams.
+  - Team changes don't change seat counts (seats are organization members), so they send no billing notice.
+  - **Tests:**
+    - `services/cloud/test/teams.test.ts` (7): grant, take away by team, grant or deletion; highest role wins; the escalation cases; org boundaries and unique names; leaving the org; key-holder registry; RLS with raw queries.
+    - `services/daemon/test/sync.test.ts` (+1): a member who has access only through a team keeps syncing. Leaving the team locks the project on their machine and rotates the key past their device.
+    - The browser test creates a team, adds a member and grants the team a project role.
+    - The conformance suite covers the 10 new routes.
+- **Found and fixed (lost token rotation).** A Postgres-mode run once failed "stays signed in across a daemon restart". The daemon stopped without waiting for a token refresh in flight. The cloud had already rotated the refresh token, but the new token could be saved only after the restarted daemon had loaded the old one. The old token, presented again, looks like theft, and the cloud revokes the device: a real sign-out a developer could hit by restarting at the wrong moment. Shutdown now stops sync and the membership timer, then waits for any refresh in flight (bounded by the 15-second request timeout) before closing. `services/daemon/test/cloud-client.test.ts` holds a refresh answer back across shutdown and checks that the new token is saved.
+- **Found and fixed (late sign-in callbacks).** A loaded test run failed "a dev identity blocks cloud login until logout". A request from the signed-out session could still come back "revoked" after logout. Its callback then signed out whatever identity was current, including a newer one. Likewise a late token rotation could have overwritten a newer login's credentials. Both callbacks now act only while their client is the daemon's current one.
 - **Found and fixed (shutdown hang).** Repeated `pnpm test:pg` runs sometimes hung while closing the cloud. A real-time stream that was still checking access when shutdown began registered itself after the hub had already closed every stream. It then stayed open and held the server up. The hub now ends any stream that registers after shutdown has begun (`services/cloud/test/hub.test.ts`). After the fix, six repeated runs passed. The sync test's teardown also closes the chaos proxy's connections before waiting for it.

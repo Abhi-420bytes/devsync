@@ -75,11 +75,24 @@ export function projectRoutes(deps: Deps): RouteDef[] {
       handler: async ({ auth, params }) =>
         deps.tdb.run(dbIdentity(auth), async (tx) => {
           await requireProject(tx, auth, params.get('projectId'), 'project.read');
-          const rows = await tx.query<{ user_id: string; role: string; display_name: string; email_normalized: string; created_at: Date }>(
-            `SELECT m.user_id, m.role, u.display_name, u.email_normalized, m.created_at FROM project_members m JOIN users u ON u.id = m.user_id
-              WHERE m.project_id = $1 AND m.status = 'active' ORDER BY u.display_name`, [params.get('projectId')],
+          // Direct members and everyone with access through a team; `role` is the effective (highest) one.
+          const rows = await tx.query<{ user_id: string; role: string; direct: string | null; teams: Array<{ teamId: string; name: string; role: string }>; display_name: string; email_normalized: string; created_at: Date }>(
+            `WITH people AS (
+               SELECT m.user_id FROM project_members m WHERE m.project_id = $1 AND m.status = 'active'
+               UNION
+               SELECT tm.user_id FROM project_team_grants g JOIN team_members tm ON tm.team_id = g.team_id WHERE g.project_id = $1)
+             SELECT p.user_id, project_role_of($1, p.user_id) AS role, u.display_name, u.email_normalized,
+                    (SELECT m.role FROM project_members m WHERE m.project_id = $1 AND m.user_id = p.user_id AND m.status = 'active') AS direct,
+                    COALESCE((SELECT json_agg(json_build_object('teamId', t.id, 'name', t.name, 'role', g.role) ORDER BY lower(t.name))
+                                FROM project_team_grants g JOIN team_members tm ON tm.team_id = g.team_id JOIN teams t ON t.id = g.team_id
+                               WHERE g.project_id = $1 AND tm.user_id = p.user_id), '[]'::json) AS teams,
+                    COALESCE((SELECT m.created_at FROM project_members m WHERE m.project_id = $1 AND m.user_id = p.user_id),
+                             (SELECT min(tm.created_at) FROM project_team_grants g JOIN team_members tm ON tm.team_id = g.team_id WHERE g.project_id = $1 AND tm.user_id = p.user_id)) AS created_at
+               FROM people p JOIN users u ON u.id = p.user_id
+              WHERE project_role_of($1, p.user_id) IS NOT NULL
+              ORDER BY u.display_name`, [params.get('projectId')],
           );
-          return rows.map((r) => ({ userId: r.user_id, displayName: r.display_name, email: r.email_normalized, role: r.role, addedAt: iso(r.created_at) }));
+          return rows.map((r) => ({ userId: r.user_id, displayName: r.display_name, email: r.email_normalized, role: r.role, direct: r.direct, teams: r.teams, addedAt: iso(r.created_at) }));
         }),
     }),
 

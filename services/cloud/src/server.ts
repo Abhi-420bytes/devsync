@@ -15,6 +15,7 @@ import { registerSite } from './pages/site.js';
 import { SyncHub } from './modules/hub.js';
 import { makeLimiters } from './modules/rate-limits.js';
 import { BillingDispatcher, planRoutes } from './modules/plans.js';
+import { teamRoutes } from './modules/teams.js';
 import { syncRoutes } from './modules/sync.js';
 
 export interface Cloud {
@@ -47,7 +48,7 @@ export async function createCloud(opts: { config: CloudConfig; db: SqlDatabase; 
     log,
     hub,
   };
-  const routes = [...authRoutes(deps), ...deviceRoutes(deps), ...orgRoutes(deps), ...projectRoutes(deps), ...invitationRoutes(deps), ...syncRoutes(deps), ...planRoutes(deps)];
+  const routes = [...authRoutes(deps), ...deviceRoutes(deps), ...orgRoutes(deps), ...projectRoutes(deps), ...invitationRoutes(deps), ...syncRoutes(deps), ...planRoutes(deps), ...teamRoutes(deps)];
   const registered: Array<{ method: string; url: string }> = [];
   const app = await buildApp(deps, routes, (method, url) => registered.push({ method, url }));
   // Readiness for a load balancer: this instance can reach the database (liveness stays /healthz).

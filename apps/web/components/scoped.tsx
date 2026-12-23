@@ -36,7 +36,7 @@ export function OrgShell({ children }: { children: ReactNode }) {
   return (
     <OrgCtx.Provider value={d.data}>
       <PageTitle sub={<>Organization · {d.data.slug}</>} actions={d.data.role ? <Badge>{d.data.role.toLowerCase()}</Badge> : null}><span data-testid="org-name">{d.data.name}</span></PageTitle>
-      <Tabs base={`/orgs/${id}/`} tabs={[['', 'Projects'], ['members/', 'Members'], ['audit/', 'Audit log'], ['roles/', 'Roles']]} />
+      <Tabs base={`/orgs/${id}/`} tabs={[['', 'Projects'], ['members/', 'Members'], ['teams/', 'Teams'], ['audit/', 'Audit log'], ['roles/', 'Roles']]} />
       {children}
     </OrgCtx.Provider>
   );

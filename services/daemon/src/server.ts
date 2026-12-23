@@ -189,6 +189,7 @@ export async function startDaemon(opts: StartOptions = {}): Promise<RunningDaemo
       await dashboard?.close();
       for (const s of sockets) s.destroy();
       await new Promise<void>((resolve) => server.close(() => resolve()));
+      await service.settle();
       service.close();
       rmSync(paths.socketPath, { force: true });
       rmSync(paths.pidFile, { force: true });

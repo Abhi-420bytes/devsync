@@ -52,6 +52,8 @@ So the cloud can see *who* worked on *which project* *when*, and how much. It ca
 
   If any check fails, sync for that project stops at that event. Nothing unverified is stored.
 
+- **Teams can't widen anyone's reach.** Granting a team a role, or adding someone to a team, needs the right to grant that role directly on each project involved. Losing team access revokes like removing a member.
+
 ## Known limitations
 
 - **Device registry trust.** Which devices belong to which person comes from the cloud. Because keys aren't independently verified (no key transparency), a compromised cloud that registered a device of its own for a member could make its events look like that member's.

@@ -394,7 +394,7 @@ describe('cloud dashboard', () => {
     const mallory = await user('mallory@m.test', 'Mallory');
     const p = `${origin}/projects/${project.json.id}/`;
     const o = `${origin}/orgs/${org.json.id}/`;
-    for (const url of [p, `${p}members/`, `${p}invitations/`, o, `${o}members/`, `${o}audit/`, `${o}roles/`]) {
+    for (const url of [p, `${p}members/`, `${p}invitations/`, o, `${o}members/`, `${o}teams/`, `${o}audit/`, `${o}roles/`]) {
       await mallory.goto(url);
       await visible(mallory, 'not-found');
       const text = await mallory.locator('body').innerText();
@@ -402,6 +402,42 @@ describe('cloud dashboard', () => {
     }
     // Project content pages are never served by the cloud.
     expect((await mallory.goto(`${origin}/p/${project.json.id}/memory/`))?.status()).toBe(404);
+  });
+
+  it('creates a team, adds a member, and gives the team a role on a project (Phase 10)', T, async (ctx) => {
+    if (!browser) return ctx.skip();
+    // Tara leads; Sam is in the org through another project and has no access to "Billing" yet.
+    const tara = await user('tara@t.test', 'Tara Lead');
+    await (await user('sam@s.test', 'Sam Member')).close();
+    const taraCookie = (await api('POST', '/v1/auth/login', { email: 'tara@t.test', password: PASSWORD })).cookie ?? '';
+    const samCookie = (await api('POST', '/v1/auth/login', { email: 'sam@s.test', password: PASSWORD })).cookie ?? '';
+    const org = (await api<{ id: string }>('POST', '/v1/orgs', { name: 'Team Co', slug: 'team-co' }, taraCookie)).json.id;
+    const lobby = (await api<{ id: string }>('POST', `/v1/orgs/${org}/projects`, { name: 'Lobby' }, taraCookie)).json.id;
+    const billing = (await api<{ id: string }>('POST', `/v1/orgs/${org}/projects`, { name: 'Billing' }, taraCookie)).json.id;
+    await api('POST', `/v1/projects/${lobby}/invitations`, { email: 'sam@s.test', role: 'VIEWER' }, taraCookie);
+    const token = /#t=([\w-]+)/.exec(mailer.last('sam@s.test')?.text ?? '')?.[1];
+    expect((await api('POST', '/v1/invitations/accept', { token }, samCookie)).status).toBe(200);
+
+    await tara.goto(`${origin}/orgs/${org}/teams/`);
+    await tara.getByLabel('Team name').fill('Backend');
+    await tara.getByRole('button', { name: 'Create' }).click();
+    await tara.getByLabel('Add to Backend').selectOption({ label: 'Sam Member (sam@s.test)' });
+    await tara.getByRole('button', { name: 'Add', exact: true }).click();
+    await tara.getByTestId('team-member-row').waitFor();
+    expect(await tara.getByTestId('team-member-row').innerText()).toContain('Sam Member');
+
+    await tara.goto(`${origin}/projects/${billing}/members/`);
+    await tara.getByLabel('Team to add').selectOption({ label: 'Backend' });
+    await tara.getByLabel('Role for the team').selectOption('DEVELOPER');
+    await tara.getByRole('button', { name: 'Add team' }).click();
+    await tara.getByTestId('project-team-row').waitFor();
+    const sam = tara.getByTestId('member-row').filter({ hasText: 'Sam Member' });
+    await sam.waitFor();
+    expect(await sam.innerText()).toMatch(/developer[\s\S]*Backend \(developer\)/);
+    // Sam now has the project, through the team.
+    const mine = (await api<Array<{ id: string; role: string }>>('GET', '/v1/projects', undefined, samCookie)).json;
+    expect(mine.find((x) => x.id === billing)?.role).toBe('DEVELOPER');
+    await tara.close();
   });
 
   it('sends a signed-out visitor to sign-in, and back to the page afterwards', T, async (ctx) => {

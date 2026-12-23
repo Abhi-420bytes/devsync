@@ -38,5 +38,8 @@ export interface Org { id: string; name: string; slug: string; role: string | nu
 export interface OrgMember { userId: string; displayName: string; email: string; role: string; status: string }
 export interface AuditRow { id: string; projectId: string | null; actorUserId: string | null; action: string; targetType: string | null; targetId: string | null; outcome: string; at: string }
 export interface CloudProject { id: string; orgId: string; orgName?: string; name: string; description: string | null; role: string | null; createdAt: string }
-export interface ProjectMember { userId: string; displayName: string; email: string; role: string; addedAt: string }
+export interface ProjectMember { userId: string; displayName: string; email: string; role: string; direct?: string | null; teams?: Array<{ teamId: string; name: string; role: string }>; addedAt: string }
+export interface Team { id: string; name: string; createdAt: string; members: number; projects: number }
+export interface TeamDetail { id: string; name: string; members: Array<{ userId: string; displayName: string; email: string; addedAt: string }>; projects: Array<{ projectId: string; name: string; role: string }> }
+export interface ProjectTeam { teamId: string; name: string; role: string; members: number; grantedAt: string }
 export interface Invitation { id: string; email: string; role: string; status: string; expiresAt: string; createdAt: string; acceptedAt: string | null; failedAttempts?: number; lastFailureReason?: string | null }

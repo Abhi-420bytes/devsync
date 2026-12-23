@@ -7,6 +7,7 @@ import { fixtures, startCloud, tokenFrom, type Fixtures, type TestCloud } from '
  */
 type Case = (fx: Fixtures & { extra: Extra }) => { url: string; body?: unknown };
 interface Extra {
+  teamIdA: string;
   sessionIdA: string;
   invitationTokenForViewer: string;
   invitationIdA: string;
@@ -64,6 +65,16 @@ const CASES: Record<string, Case> = {
   'GET /v1/orgs/:orgId/plan': (fx) => ({ url: `/v1/orgs/${fx.orgA}/plan` }),
   'PUT /v1/operator/orgs/:orgId/plan': (fx) => ({ url: `/v1/operator/orgs/${fx.orgA}/plan`, body: { plan: 'x', limits: {} } }),
   'GET /v1/operator/orgs/:orgId': (fx) => ({ url: `/v1/operator/orgs/${fx.orgA}` }),
+  'POST /v1/orgs/:orgId/teams': (fx) => ({ url: `/v1/orgs/${fx.orgA}/teams`, body: { name: 'outsiders' } }),
+  'GET /v1/orgs/:orgId/teams': (fx) => ({ url: `/v1/orgs/${fx.orgA}/teams` }),
+  'GET /v1/orgs/:orgId/teams/:teamId': (fx) => ({ url: `/v1/orgs/${fx.orgA}/teams/${fx.extra.teamIdA}` }),
+  'PATCH /v1/orgs/:orgId/teams/:teamId': (fx) => ({ url: `/v1/orgs/${fx.orgA}/teams/${fx.extra.teamIdA}`, body: { name: 'renamed' } }),
+  'DELETE /v1/orgs/:orgId/teams/:teamId': (fx) => ({ url: `/v1/orgs/${fx.orgA}/teams/${fx.extra.teamIdA}` }),
+  'PUT /v1/orgs/:orgId/teams/:teamId/members/:userId': (fx) => ({ url: `/v1/orgs/${fx.orgA}/teams/${fx.extra.teamIdA}/members/${fx.userB.id}` }),
+  'DELETE /v1/orgs/:orgId/teams/:teamId/members/:userId': (fx) => ({ url: `/v1/orgs/${fx.orgA}/teams/${fx.extra.teamIdA}/members/${fx.userA.id}` }),
+  'GET /v1/projects/:projectId/teams': (fx) => ({ url: `/v1/projects/${fx.projectA}/teams` }),
+  'PUT /v1/projects/:projectId/teams/:teamId': (fx) => ({ url: `/v1/projects/${fx.projectA}/teams/${fx.extra.teamIdA}`, body: { role: 'VIEWER' } }),
+  'DELETE /v1/projects/:projectId/teams/:teamId': (fx) => ({ url: `/v1/projects/${fx.projectA}/teams/${fx.extra.teamIdA}` }),
   'POST /v1/invitations/decline': (fx) => ({ url: '/v1/invitations/decline', body: { token: fx.extra.invitationTokenForViewer } }),
 };
 
@@ -77,7 +88,9 @@ beforeAll(async () => {
   const sessionIdA = (await t.call('GET', '/v1/me/sessions', { cookie: base.userA.cookie })).json[0].id;
   // A pending invitation in project A addressed to someone outside it.
   const inv = await t.call('POST', `/v1/projects/${base.projectA}/invitations`, { cookie: base.userA.cookie, body: { email: 'pending@a.test', role: 'DEVELOPER' } });
-  fx = { ...base, extra: { sessionIdA, invitationIdA: inv.json.id, invitationTokenForViewer: tokenFrom(t.mailer.last('pending@a.test')?.text) } };
+  const team = await t.call('POST', `/v1/orgs/${base.orgA}/teams`, { cookie: base.userA.cookie, body: { name: 'team-a-secret' } });
+  expect((await t.call('PUT', `/v1/projects/${base.projectA}/teams/${team.json.id}`, { cookie: base.userA.cookie, body: { role: 'VIEWER' } })).status).toBe(200);
+  fx = { ...base, extra: { sessionIdA, teamIdA: team.json.id, invitationIdA: inv.json.id, invitationTokenForViewer: tokenFrom(t.mailer.last('pending@a.test')?.text) } };
 });
 afterAll(async () => t.close());
 
@@ -117,7 +130,7 @@ describe("Test 15 (inferred): other tenants' resources are invisible", () => {
       const r = await t.call(def.method, url, { cookie: outsider.cookie, body });
       const text = JSON.stringify(r.json);
       // Nothing about A's org, project or members ever comes back to an outsider.
-      for (const secret of [fx.orgA, fx.projectA, fx.userA.email, fx.viewerA.email, 'org-a project']) expect(text, `${k} leaked ${secret}`).not.toContain(secret);
+      for (const secret of [fx.orgA, fx.projectA, fx.userA.email, fx.viewerA.email, 'org-a project', 'team-a-secret']) expect(text, `${k} leaked ${secret}`).not.toContain(secret);
       if (def.resource === 'org' || def.resource === 'project' || def.resource === 'self') {
         expect(r.status, `${k} as ${outsider.email}`).toBe(404);
         // Same answer as for an id that doesn't exist at all, and for a non-UUID.

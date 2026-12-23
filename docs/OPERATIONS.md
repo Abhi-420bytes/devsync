@@ -101,6 +101,7 @@ The cloud enforces limits; it doesn't sell anything. You set an organization's p
   - The device's next request fails, and if it is online its daemon is told within about 2 seconds, signs out and locks its projects.
   - An owner or admin device then rotates each project key so the lost device can't read anything new.
 - **Removing a member** works the same way: the next key rotation leaves their devices out.
+- **Teams.** Org owners and admins manage teams under the organization's *Teams* tab. Project owners and admins grant a team a role on the project's *Members* page. Someone's role is the highest of their own and their teams'. Taking someone out of a team that gave them access is the same as removing them: their daemon locks the project and the key rotates without them. Removing someone's direct membership doesn't remove access they still have through a team; the Members page shows where each person's access comes from.
 - **Audit log.** Per organization, in the cloud pages: sign-ins, device approval and revocation, invitations, role changes, project and settings changes, new key epochs. IP addresses are stored hashed.
 - **Backups.** A normal PostgreSQL backup. The event log is append-only (triggers refuse updates and deletes), so incremental backups work well.
 
