@@ -1,0 +1,44 @@
+import type { Migration } from '../sqlite.js';
+
+export const CONTROL_MIGRATIONS: readonly Migration[] = [
+  {
+    id: '0001_control_init',
+    up: `
+CREATE TABLE local_identity (
+  id            INTEGER PRIMARY KEY CHECK (id = 1),
+  user_id       TEXT NOT NULL,
+  email         TEXT NOT NULL,
+  display_name  TEXT NOT NULL,
+  device_id     TEXT NOT NULL,
+  cloud_url     TEXT,
+  kind          TEXT NOT NULL CHECK (kind IN ('dev', 'cloud')),
+  created_at    TEXT NOT NULL
+);
+CREATE TABLE project_bindings (
+  project_id        TEXT PRIMARY KEY,
+  org_id            TEXT NOT NULL,
+  name              TEXT NOT NULL,
+  repo_root         TEXT NOT NULL UNIQUE,
+  repo_fingerprint  TEXT NOT NULL,
+  worktree_paths    TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(worktree_paths)),
+  bound_at          TEXT NOT NULL
+);
+CREATE TABLE membership_cache (
+  project_id  TEXT NOT NULL REFERENCES project_bindings(project_id) ON DELETE CASCADE,
+  user_id     TEXT NOT NULL,
+  org_id      TEXT NOT NULL,
+  role        TEXT NOT NULL CHECK (role IN ('OWNER', 'ADMIN', 'DEVELOPER', 'VIEWER')),
+  fetched_at  TEXT NOT NULL,
+  expires_at  TEXT NOT NULL,
+  PRIMARY KEY (project_id, user_id)
+);
+CREATE TABLE local_sessions (
+  token_hash  TEXT PRIMARY KEY,
+  kind        TEXT NOT NULL CHECK (kind IN ('mcp', 'extension', 'dashboard', 'cli')),
+  project_id  TEXT,
+  session_id  TEXT,
+  expires_at  TEXT NOT NULL
+);
+`,
+  },
+];

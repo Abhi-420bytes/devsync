@@ -1,0 +1,8 @@
+{
+  "name": "@devsync/daemon",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "dependencies": {"@devsync/authorization": "workspace:*", "@devsync/core": "workspace:*", "@devsync/db-local": "workspace:*", "@devsync/shared-types": "workspace:*", "zod": "^4.6.7"}
+}

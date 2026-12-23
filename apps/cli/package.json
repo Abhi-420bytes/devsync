@@ -1,0 +1,8 @@
+{
+  "name": "@devsync/cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": { "devsync": "./src/main.ts" },
+  "dependencies": {"@devsync/core": "workspace:*", "@devsync/daemon": "workspace:*"}
+}

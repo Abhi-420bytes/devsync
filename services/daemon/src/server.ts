@@ -1,0 +1,128 @@
+import { chmodSync, existsSync, lstatSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { connect, createServer, type Socket } from 'node:net';
+import { DevSyncError, createLogger, type Logger } from '@devsync/core';
+import { resolvePaths, type DaemonPaths } from './paths.js';
+import { INVALID_REQUEST, MAX_MESSAGE_BYTES, METHOD_NOT_FOUND, PARSE_ERROR, toRpcError, type RpcResponse } from './protocol.js';
+import { DaemonService } from './service.js';
+
+export interface RunningDaemon {
+  paths: DaemonPaths;
+  close(): Promise<void>;
+}
+
+function ensurePrivateDir(dir: string): void {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const st = statSync(dir);
+  if (typeof process.getuid === 'function' && st.uid !== process.getuid()) {
+    throw new DevSyncError('forbidden', `${dir} is owned by another user`);
+  }
+  if ((st.mode & 0o077) !== 0) chmodSync(dir, 0o700);
+}
+
+/** Remove a leftover socket from a crashed daemon; refuse if a live daemon is answering on it. */
+async function clearStaleSocket(path: string): Promise<void> {
+  if (!existsSync(path)) return;
+  if (!lstatSync(path).isSocket()) throw new DevSyncError('conflict', `${path} exists and is not a socket`);
+  const alive = await new Promise<boolean>((resolve) => {
+    const s = connect(path);
+    s.once('connect', () => {
+      s.destroy();
+      resolve(true);
+    });
+    s.once('error', () => resolve(false));
+  });
+  if (alive) throw new DevSyncError('conflict', 'A DevSync daemon is already running');
+  rmSync(path, { force: true });
+}
+
+function send(socket: Socket, msg: RpcResponse): void {
+  if (!socket.destroyed) socket.write(`${JSON.stringify(msg)}\n`);
+}
+
+function handleLine(service: DaemonService, socket: Socket, line: string, log: Logger): void {
+  let req: unknown;
+  try {
+    req = JSON.parse(line);
+  } catch {
+    send(socket, { jsonrpc: '2.0', id: null, error: PARSE_ERROR });
+    return;
+  }
+  const r = req as { jsonrpc?: unknown; id?: unknown; method?: unknown; params?: unknown };
+  const id = typeof r.id === 'number' || typeof r.id === 'string' ? r.id : null;
+  if (r === null || typeof r !== 'object' || r.jsonrpc !== '2.0' || typeof r.method !== 'string' || id === null) {
+    send(socket, { jsonrpc: '2.0', id, error: INVALID_REQUEST });
+    return;
+  }
+  const method = Object.hasOwn(service.methods, r.method) ? service.methods[r.method] : undefined;
+  if (!method) {
+    send(socket, { jsonrpc: '2.0', id, error: METHOD_NOT_FOUND });
+    return;
+  }
+  try {
+    send(socket, { jsonrpc: '2.0', id, result: method(r.params) ?? null });
+  } catch (err) {
+    if (!(err instanceof DevSyncError)) log.error({ err, method: r.method }, 'unhandled error');
+    send(socket, { jsonrpc: '2.0', id, error: toRpcError(err) });
+  }
+}
+
+/**
+ * Start the daemon on a Unix socket inside a 0700 directory, with the socket itself 0600:
+ * only the same OS user can connect (ARCHITECTURE §2, §16).
+ */
+export async function startDaemon(opts: { home?: string; logger?: Logger } = {}): Promise<RunningDaemon> {
+  const paths = resolvePaths(opts.home);
+  const log = opts.logger ?? createLogger({ name: 'devsync-daemon' });
+  ensurePrivateDir(paths.home);
+  await clearStaleSocket(paths.socketPath);
+
+  const service = new DaemonService(paths, log);
+  const sockets = new Set<Socket>();
+  const server = createServer((socket) => {
+    sockets.add(socket);
+    let buf = '';
+    socket.setEncoding('utf8');
+    socket.on('data', (chunk: string) => {
+      buf += chunk;
+      if (Buffer.byteLength(buf) > MAX_MESSAGE_BYTES && !buf.includes('\n')) {
+        send(socket, { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Message too large' } });
+        socket.destroy();
+        return;
+      }
+      let nl: number;
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (line) handleLine(service, socket, line, log);
+      }
+    });
+    socket.on('error', () => socket.destroy());
+    socket.on('close', () => sockets.delete(socket));
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(paths.socketPath, () => {
+      server.off('error', reject);
+      resolve();
+    });
+  });
+  chmodSync(paths.socketPath, 0o600);
+  writeFileSync(paths.pidFile, `${process.pid}\n`, { mode: 0o600 });
+  log.info({ socket: paths.socketPath }, 'daemon started');
+
+  let closed = false;
+  return {
+    paths,
+    close: async () => {
+      if (closed) return;
+      closed = true;
+      for (const s of sockets) s.destroy();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      service.close();
+      rmSync(paths.socketPath, { force: true });
+      rmSync(paths.pidFile, { force: true });
+      log.info('daemon stopped');
+    },
+  };
+}

@@ -1,0 +1,143 @@
+import { uuidv7 } from '@devsync/core';
+import { upcast, type EventPayload, type EventType, type StoredEvent } from '@devsync/shared-types';
+import { projectIdOf } from './project-db.js';
+import type { Db } from './sqlite.js';
+
+/** An event as projections see it: always upcast to the latest version of its type. */
+export type ProjectionEvent = StoredEvent & { type: EventType };
+
+/**
+ * A read model rebuilt from the event log. `apply` must be deterministic and only touch the projection's own tables,
+ * so replaying the log always gives the same result. Bump `version` to force a rebuild.
+ */
+export interface Projection {
+  name: string;
+  version: number;
+  /** Latest-version event types this projection consumes. */
+  types: readonly EventType[];
+  reset(db: Db): void;
+  apply(db: Db, event: ProjectionEvent): void;
+}
+
+const BATCH = 500;
+
+interface EventRow {
+  local_seq: number; event_id: string; server_seq: number | null; device_id: string; device_seq: number; lamport: number;
+  author_user_id: string; agent_id: string | null; session_id: string | null; type: string; source: string; actor_type: string;
+  payload: string; hash: string; prev_hash: string | null; created_at: string; received_at: string; origin: 'local' | 'remote';
+}
+
+/**
+ * Feeds new events to each projection, tracking a checkpoint per projection.
+ * Phase 1 orders by local_seq; Phase 8 switches to server_seq order and rebuilds on re-placement (§13.5).
+ */
+export class ProjectionRunner {
+  private readonly projectId: string;
+
+  constructor(
+    private readonly db: Db,
+    private readonly projections: readonly Projection[],
+  ) {
+    this.projectId = projectIdOf(db);
+  }
+
+  catchUp(): void {
+    for (const p of this.projections) this.run(p);
+  }
+
+  rebuild(name: string): void {
+    const p = this.projections.find((x) => x.name === name);
+    if (!p) throw new Error(`unknown projection ${name}`);
+    this.db.transaction(() => {
+      p.reset(this.db);
+      this.db.prepare('DELETE FROM projection_state WHERE name = ?').run(p.name);
+    })();
+    this.run(p);
+  }
+
+  private run(p: Projection): void {
+    const state = this.db
+      .prepare<[string], { version: number; last_local_seq: number }>('SELECT version, last_local_seq FROM projection_state WHERE name = ?')
+      .get(p.name);
+    let last = state?.last_local_seq ?? 0;
+    if (state && state.version !== p.version) {
+      this.db.transaction(() => p.reset(this.db))();
+      last = 0;
+    }
+    const select = this.db.prepare<[number, number], EventRow>('SELECT * FROM events WHERE local_seq > ? ORDER BY local_seq LIMIT ?');
+    for (;;) {
+      const rows = select.all(last, BATCH);
+      if (rows.length === 0) break;
+      this.db.transaction(() => {
+        for (const r of rows) {
+          const up = upcast(r.type as EventType, JSON.parse(r.payload));
+          if (p.types.includes(up.type)) {
+            p.apply(this.db, {
+              localSeq: r.local_seq, eventId: r.event_id, projectId: this.projectId, serverSeq: r.server_seq, deviceId: r.device_id,
+              deviceSeq: r.device_seq, lamport: r.lamport, authorUserId: r.author_user_id, agentId: r.agent_id, sessionId: r.session_id,
+              type: up.type, source: r.source, actorType: r.actor_type, payload: up.payload, hash: r.hash, prevHash: r.prev_hash,
+              createdAt: r.created_at, receivedAt: r.received_at, origin: r.origin,
+            });
+          }
+          last = r.local_seq;
+        }
+        this.db
+          .prepare(
+            `INSERT INTO projection_state (name, project_id, version, last_local_seq) VALUES (?, ?, ?, ?)
+             ON CONFLICT (name) DO UPDATE SET version = excluded.version, last_local_seq = excluded.last_local_seq`,
+          )
+          .run(p.name, this.projectId, p.version, last);
+      })();
+    }
+  }
+}
+
+/** `file.changed` events → the file_changes read model (used by file history, conflicts, and Work Updates). */
+export const fileChangesProjection: Projection = {
+  name: 'file_changes',
+  version: 1,
+  types: ['file.changed@2'],
+  reset: (db) => {
+    db.prepare('DELETE FROM file_changes').run();
+  },
+  apply: (db, e) => {
+    const p = e.payload as EventPayload<'file.changed@2'>;
+    db.prepare(
+      `INSERT INTO file_changes (id, project_id, event_id, path, change_type, before_hash, after_hash, lines_added, lines_removed,
+         symbols, actor_type, author_user_id, agent_id, session_id, branch, at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (event_id) DO NOTHING`,
+    ).run(uuidv7(), e.projectId, e.eventId, p.path, p.change_type, p.before_hash, p.after_hash, p.lines_added, p.lines_removed,
+      JSON.stringify(p.symbols), e.actorType, e.authorUserId, e.agentId, e.sessionId, p.branch, e.createdAt);
+  },
+};
+
+export interface FileChangeRow {
+  eventId: string;
+  path: string;
+  changeType: string;
+  linesAdded: number;
+  linesRemoved: number;
+  symbols: string[];
+  actorType: string;
+  authorUserId: string;
+  agentId: string | null;
+  sessionId: string | null;
+  branch: string | null;
+  at: string;
+}
+
+export function queryFileChanges(db: Db, opts: { path?: string | undefined; limit: number }): FileChangeRow[] {
+  const sql = `SELECT event_id, path, change_type, lines_added, lines_removed, symbols, actor_type, author_user_id, agent_id,
+      session_id, branch, at FROM file_changes ${opts.path ? 'WHERE path = ?' : ''} ORDER BY at DESC, rowid DESC LIMIT ?`;
+  const args = opts.path ? [opts.path, opts.limit] : [opts.limit];
+  return db
+    .prepare<unknown[], Record<string, unknown>>(sql)
+    .all(...args)
+    .map((r) => ({
+      eventId: r['event_id'] as string, path: r['path'] as string, changeType: r['change_type'] as string,
+      linesAdded: r['lines_added'] as number, linesRemoved: r['lines_removed'] as number,
+      symbols: JSON.parse(r['symbols'] as string) as string[], actorType: r['actor_type'] as string,
+      authorUserId: r['author_user_id'] as string, agentId: r['agent_id'] as string | null,
+      sessionId: r['session_id'] as string | null, branch: r['branch'] as string | null, at: r['at'] as string,
+    }));
+}
