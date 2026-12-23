@@ -75,6 +75,11 @@ const CASES: Record<string, Case> = {
   'GET /v1/projects/:projectId/teams': (fx) => ({ url: `/v1/projects/${fx.projectA}/teams` }),
   'PUT /v1/projects/:projectId/teams/:teamId': (fx) => ({ url: `/v1/projects/${fx.projectA}/teams/${fx.extra.teamIdA}`, body: { role: 'VIEWER' } }),
   'DELETE /v1/projects/:projectId/teams/:teamId': (fx) => ({ url: `/v1/projects/${fx.projectA}/teams/${fx.extra.teamIdA}` }),
+  'GET /v1/auth/providers': () => ({ url: '/v1/auth/providers' }),
+  'GET /v1/auth/oauth/:provider/start': () => ({ url: '/v1/auth/oauth/github/start' }),
+  'GET /v1/auth/oauth/:provider/callback': () => ({ url: '/v1/auth/oauth/github/callback?code=x&state=y' }),
+  'GET /v1/me/oauth': () => ({ url: '/v1/me/oauth' }),
+  'DELETE /v1/me/oauth/:provider': () => ({ url: '/v1/me/oauth/github' }),
   'POST /v1/invitations/decline': (fx) => ({ url: '/v1/invitations/decline', body: { token: fx.extra.invitationTokenForViewer } }),
 };
 

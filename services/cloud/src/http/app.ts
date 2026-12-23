@@ -105,6 +105,7 @@ export async function buildApp(deps: Deps, routes: readonly RouteDef[], onRoute?
             },
           },
           query: (req.query ?? {}) as Record<string, string | undefined>,
+          cookies: { ...req.cookies },
           headers: Object.fromEntries(Object.entries(req.headers).map(([k, v]) => [k, Array.isArray(v) ? v[0] : v])),
           ip: req.ip,
           userAgent: String(req.headers['user-agent'] ?? '').slice(0, 300),

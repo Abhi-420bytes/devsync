@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { cloud } from '@/lib/api';
 import { AuthCard, safeNext, useSubmit } from '@/components/cloud';
 import { Button, ErrorNote, Input } from '@/components/ui';
+import { ProviderButtons } from '@/components/oauth';
 
 export default function Login() {
   const [email, setEmail] = useState('');
@@ -14,7 +15,8 @@ export default function Login() {
   });
   return (
     <AuthCard title="Sign in" footer={<>No account? <Link className="underline" href="/register/">Create one</Link></>}>
-      <form className="space-y-3" onSubmit={onSubmit}>
+      <ProviderButtons />
+      <form className="mt-3 space-y-3" onSubmit={onSubmit}>
         <Input label="Email" type="email" autoComplete="username" required value={email} onChange={(e) => setEmail(e.target.value)} />
         <Input label="Password" type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />
         <ErrorNote error={error} />

@@ -12,6 +12,7 @@ import { createLogger } from '@devsync/core';
 import { generateAgreementKeyPair, generateSigningKeyPair, sign } from '@devsync/crypto';
 import { DaemonClient, startDaemon, type RunningDaemon } from '@devsync/daemon';
 import { openTestDb } from '../../../packages/db-cloud/test/test-db.js';
+import { fakeProvider, listenFake } from '../../../services/cloud/test/fake-oauth.js';
 
 /**
  * Dashboard end-to-end (Phase 7): the real static export in a real browser (the installed Chrome, through
@@ -285,6 +286,7 @@ describe('cloud dashboard', () => {
   let db: Awaited<ReturnType<typeof openTestDb>>;
   let mailer: MemoryMailer;
   let origin: string;
+  const oauthProvider = fakeProvider();
   const unlimited = Object.fromEntries(Object.keys(DEFAULT_RATE_LIMITS).map((k) => [k, { capacity: 1e9, perSecond: 1e9 }])) as CloudConfig['rateLimits'];
 
   const link = (to: string) => {
@@ -323,7 +325,9 @@ describe('cloud dashboard', () => {
     const port = await freePort();
     origin = `http://127.0.0.1:${port}`;
     const key = generateSigningKeyPair();
+    const fake = await listenFake(oauthProvider);
     const config: CloudConfig = {
+      oauth: { github: fake.config('/gh') },
       publicUrl: origin, secureCookies: false, jwt: { privateKey: key.privateKey, publicKey: key.publicKey, kid: 'e2e' }, ipHashSalt: 'salt',
       password: { memoryCost: 1024, timeCost: 1, parallelism: 1 }, ttl: { ...DEFAULT_TTL, devicePollIntervalSec: 0 }, rateLimits: unlimited,
     };
@@ -337,6 +341,8 @@ describe('cloud dashboard', () => {
     if (!browser) return;
     await cloud.close();
     await db.close();
+    oauthProvider.server.closeAllConnections();
+    await new Promise((r) => oauthProvider.server.close(r));
   });
 
   it('registers, verifies the email from the link, and signs in', T, async (ctx) => {
@@ -438,6 +444,27 @@ describe('cloud dashboard', () => {
     const mine = (await api<Array<{ id: string; role: string }>>('GET', '/v1/projects', undefined, samCookie)).json;
     expect(mine.find((x) => x.id === billing)?.role).toBe('DEVELOPER');
     await tara.close();
+  });
+
+  it('signs in with GitHub (OAuth, against a stand-in provider) and lands where it was going (Phase 10)', T, async (ctx) => {
+    if (!browser) return ctx.skip();
+    oauthProvider.as({ sub: '777', email: 'octo@gh.test', verified: true, name: 'Octo Cat' });
+    const page = await newPage();
+    await page.goto(`${origin}/login/?next=%2Faccount%2Fsecurity%2F`);
+    await page.getByTestId('oauth-github').click();
+    await page.waitForURL(`${origin}/account/security/`);
+    expect(await page.getByTestId('whoami').textContent()).toBe('Octo Cat');
+    await page.getByTestId('linked-account').waitFor();
+    expect(await page.getByTestId('linked-account').innerText()).toContain('GitHub (octo@gh.test)');
+    // The only way in can't be removed.
+    expect(await page.getByTestId('linked-account').innerText()).toContain('Set a password before removing');
+    // An unverified email at the provider: back to sign-in with a clear message, no session.
+    oauthProvider.as({ sub: '778', email: 'unverified@gh.test', verified: false, name: 'U' });
+    const other = await newPage();
+    await other.goto(`${origin}/login/`);
+    await other.getByTestId('oauth-github').click();
+    await other.waitForURL(`${origin}/login/?error=oauth_unverified_email`);
+    await other.getByText('no verified email address').waitFor();
   });
 
   it('sends a signed-out visitor to sign-in, and back to the page afterwards', T, async (ctx) => {

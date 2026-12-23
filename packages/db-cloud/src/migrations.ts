@@ -704,6 +704,32 @@ REVOKE ALL ON FUNCTION app_team_grants(uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app_team_grants(uuid), project_role_rank(text) TO devsync_app;
 `,
   },
+  {
+    // Phase 10: sign-in with GitHub and Google (OAuth 2.0 authorization code + PKCE).
+    id: '0006_oauth',
+    up: `
+-- Accounts created through a provider have no password until they set one (password reset).
+ALTER TABLE users ALTER COLUMN password_hash DROP NOT NULL;
+ALTER TABLE oauth_accounts ADD COLUMN email text;
+ALTER TABLE oauth_accounts ADD COLUMN created_at timestamptz NOT NULL DEFAULT now();
+CREATE UNIQUE INDEX oauth_accounts_user_provider ON oauth_accounts(user_id, provider);
+
+-- One row per sign-in started, so any instance can finish it. Only hashes of the state and the browser binding are
+-- kept; the PKCE verifier is needed in clear to redeem the code and lives ten minutes.
+CREATE TABLE oauth_states (
+  state_hash    text PRIMARY KEY,
+  provider      text NOT NULL,
+  browser_hash  text NOT NULL,
+  verifier      text NOT NULL,
+  next_path     text NOT NULL,
+  created_at    timestamptz NOT NULL DEFAULT now(),
+  expires_at    timestamptz NOT NULL,
+  used_at       timestamptz
+);
+CREATE INDEX oauth_states_expires ON oauth_states(expires_at);
+GRANT SELECT, INSERT, UPDATE ON oauth_states TO devsync_app;
+`,
+  },
 ];
 
 /** Apply pending migrations as the schema owner, each in its own transaction. Returns the ids applied. */

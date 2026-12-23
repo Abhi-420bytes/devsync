@@ -56,6 +56,7 @@ export interface HandlerInput<B, A extends AuthContext | null> {
   params: Params;
   query: Record<string, string | undefined>;
   headers: Record<string, string | undefined>;
+  cookies: Record<string, string | undefined>;
   ip: string;
   userAgent: string;
   reply: FastifyReply;

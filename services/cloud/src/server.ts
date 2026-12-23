@@ -16,6 +16,7 @@ import { SyncHub } from './modules/hub.js';
 import { makeLimiters } from './modules/rate-limits.js';
 import { BillingDispatcher, planRoutes } from './modules/plans.js';
 import { teamRoutes } from './modules/teams.js';
+import { oauthRoutes } from './modules/oauth.js';
 import { syncRoutes } from './modules/sync.js';
 
 export interface Cloud {
@@ -48,7 +49,7 @@ export async function createCloud(opts: { config: CloudConfig; db: SqlDatabase; 
     log,
     hub,
   };
-  const routes = [...authRoutes(deps), ...deviceRoutes(deps), ...orgRoutes(deps), ...projectRoutes(deps), ...invitationRoutes(deps), ...syncRoutes(deps), ...planRoutes(deps), ...teamRoutes(deps)];
+  const routes = [...authRoutes(deps), ...deviceRoutes(deps), ...orgRoutes(deps), ...projectRoutes(deps), ...invitationRoutes(deps), ...syncRoutes(deps), ...planRoutes(deps), ...teamRoutes(deps), ...oauthRoutes(deps)];
   const registered: Array<{ method: string; url: string }> = [];
   const app = await buildApp(deps, routes, (method, url) => registered.push({ method, url }));
   // Readiness for a load balancer: this instance can reach the database (liveness stays /healthz).
@@ -67,6 +68,7 @@ export async function createCloud(opts: { config: CloudConfig; db: SqlDatabase; 
     await opts.db.query("UPDATE project_invitations SET status = 'expired' WHERE status = 'pending' AND expires_at <= now()");
     // Buckets untouched for a day are full again: forgetting them changes nothing.
     await opts.db.query("DELETE FROM rate_limit_buckets WHERE at < now() - interval '1 day'");
+    await opts.db.query("DELETE FROM oauth_states WHERE expires_at < now() - interval '1 day'");
   };
   const timer = setInterval(() => void sweep().catch((err: unknown) => deps.log.error({ err }, 'invitation sweep failed')), opts.sweepEveryMs ?? 3600_000);
   timer.unref();

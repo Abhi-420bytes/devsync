@@ -5,6 +5,16 @@ export interface RateLimitConfig {
   perSecond: number;
 }
 
+export type OAuthProviderName = 'github' | 'google';
+export interface OAuthProviderConfig {
+  clientId: string;
+  clientSecret: string;
+  authorizeUrl?: string;
+  tokenUrl?: string;
+  /** GitHub: the API base (https://api.github.com). Google: the OpenID userinfo endpoint. */
+  apiUrl?: string;
+}
+
 export interface CloudConfig {
   /**
    * Several instances share this database (Phase 10): real-time notices go through PostgreSQL NOTIFY and rate limits
@@ -15,6 +25,8 @@ export interface CloudConfig {
   defaultLimits?: { projects?: number | null | undefined; members?: number | null | undefined; eventsPerMonth?: number | null | undefined };
   /** Billing notices: signed webhooks to the operator's billing system. Off when absent (nothing is queued). */
   billing?: { webhookUrl: string; secret: string };
+  /** Sign-in providers. A provider is offered only when configured. The URLs default to the real ones (tests point them elsewhere). */
+  oauth?: Partial<Record<OAuthProviderName, OAuthProviderConfig>>;
   /** Bearer token for the operator API (/v1/operator/...). Absent: that API answers 404. */
   operatorToken?: string;
   /** Public origin of the cloud, e.g. https://cloud.devsync.dev. Used for links, JWT issuer and the CSRF Origin check. */
@@ -36,7 +48,7 @@ export interface CloudConfig {
     emailVerifyMs: number;
     passwordResetMs: number;
   };
-  rateLimits: Record<'login' | 'loginAccount' | 'register' | 'reset' | 'deviceCode' | 'deviceApprove' | 'inviteCreate' | 'inviteAccept', RateLimitConfig>;
+  rateLimits: Record<'oauth' | 'login' | 'loginAccount' | 'register' | 'reset' | 'deviceCode' | 'deviceApprove' | 'inviteCreate' | 'inviteAccept', RateLimitConfig>;
 }
 
 const H = 3600_000;
@@ -53,6 +65,7 @@ export const DEFAULT_TTL: CloudConfig['ttl'] = {
 };
 
 export const DEFAULT_RATE_LIMITS: CloudConfig['rateLimits'] = {
+  oauth: { capacity: 20, perSecond: 20 / 600 },
   login: { capacity: 10, perSecond: 10 / 60 },
   loginAccount: { capacity: 5, perSecond: 5 / 300 },
   register: { capacity: 5, perSecond: 5 / 3600 },

@@ -27,7 +27,7 @@ A summary for people deciding whether to use DevSync and for people running it. 
 
 | Visible to the cloud | Why |
 |---|---|
-| Accounts: email, display name, password hash (Argon2id), sessions, devices and their public keys | Sign-in and device management |
+| Accounts: email, display name, password hash (Argon2id), linked GitHub/Google account ids and emails, sessions, devices and their public keys | Sign-in and device management |
 | Organizations, projects, names, members, roles, invitations, settings | Access control |
 | For each synced event: project, device, author, agent and session ids, event **type** (for example `file.changed@3`), source, sequence numbers, timestamps, key epoch, size | Ordering, access checks (a viewer may not push `task.*`), and integrity |
 | Hashed IP addresses in the audit log | Abuse investigation, without keeping raw addresses |
@@ -52,6 +52,7 @@ So the cloud can see *who* worked on *which project* *when*, and how much. It ca
 
   If any check fails, sync for that project stops at that event. Nothing unverified is stored.
 
+- **Sign-in with GitHub or Google** links to an existing account only through an email the provider has verified. An account registered with an address its owner never verified is claimed by whoever proves the address, and the password someone set on it is removed. The sign-in flow uses PKCE and is bound to the browser that started it.
 - **Teams can't widen anyone's reach.** Granting a team a role, or adding someone to a team, needs the right to grant that role directly on each project involved. Losing team access revokes like removing a member.
 
 ## Known limitations

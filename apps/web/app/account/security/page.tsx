@@ -3,7 +3,32 @@ import Link from 'next/link';
 import { useState } from 'react';
 import { cloud } from '@/lib/api';
 import { useMe, useSubmit } from '@/components/cloud';
-import { Button, Card, ErrorNote, Notice, PageTitle } from '@/components/ui';
+import { useLoad } from '@/lib/hooks';
+import { Button, Card, Confirm, ErrorNote, Notice, PageTitle, Time } from '@/components/ui';
+
+interface Linked { hasPassword: boolean; accounts: Array<{ provider: string; label: string; email: string | null; linkedAt: string }> }
+
+function LinkedAccounts() {
+  const d = useLoad(() => cloud<Linked>('GET', '/v1/me/oauth'), []);
+  if (!d.data || d.data.accounts.length === 0) return null;
+  const last = !d.data.hasPassword && d.data.accounts.length === 1;
+  return (
+    <Card title="Sign-in with other accounts">
+      <ul className="space-y-2 text-sm">
+        {d.data.accounts.map((a) => (
+          <li key={a.provider} className="flex items-center justify-between gap-2" data-testid="linked-account">
+            <span>{a.label}{a.email ? ` (${a.email})` : ''}, linked <Time at={a.linkedAt} /></span>
+            {last ? <span className="text-xs text-zinc-500">Set a password before removing your only way to sign in.</span> : (
+              <Confirm title={`Stop signing in with ${a.label}?`} danger confirmLabel="Remove" body={<p>You can link it again by signing in with it.</p>}
+                onConfirm={async () => { await cloud('DELETE', `/v1/me/oauth/${a.provider}`); d.reload(); }}
+                trigger={(open) => <Button variant="secondary" onClick={open}>Remove</Button>} />
+            )}
+          </li>
+        ))}
+      </ul>
+    </Card>
+  );
+}
 
 export default function Security() {
   const me = useMe();
@@ -18,6 +43,7 @@ export default function Security() {
           <form className="mt-3" onSubmit={onSubmit}>{sent ? <Notice>Check your email for the link.</Notice> : <Button type="submit" disabled={busy}>Email me a link</Button>}</form>
           <div className="mt-2"><ErrorNote error={error} /></div>
         </Card>
+        <LinkedAccounts />
         <Card title="Where you are signed in">
           <p className="text-sm"><Link className="underline" href="/account/sessions/">Browser sessions</Link> · <Link className="underline" href="/account/devices/">Devices</Link></p>
         </Card>

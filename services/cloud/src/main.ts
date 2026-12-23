@@ -50,6 +50,11 @@ const config: CloudConfig = {
   ...(env['DEVSYNC_CLOUD_DEFAULT_LIMITS'] ? { defaultLimits: LimitsInput.parse(JSON.parse(env['DEVSYNC_CLOUD_DEFAULT_LIMITS'])) } : {}),
   ...(env['DEVSYNC_BILLING_WEBHOOK_URL'] ? { billing: { webhookUrl: env['DEVSYNC_BILLING_WEBHOOK_URL'], secret: env['DEVSYNC_BILLING_WEBHOOK_SECRET'] ?? '' } } : {}),
   ...(env['DEVSYNC_OPERATOR_TOKEN'] ? { operatorToken: env['DEVSYNC_OPERATOR_TOKEN'] } : {}),
+  oauth: Object.fromEntries((['github', 'google'] as const).flatMap((p) => {
+    const id = env[`DEVSYNC_OAUTH_${p.toUpperCase()}_CLIENT_ID`];
+    const secret = env[`DEVSYNC_OAUTH_${p.toUpperCase()}_CLIENT_SECRET`];
+    return id && secret ? [[p, { clientId: id, clientSecret: secret }]] : [];
+  })),
 };
 if (config.billing && config.billing.secret.length < 32) throw new Error('DEVSYNC_BILLING_WEBHOOK_SECRET must be at least 32 characters');
 if (config.billing && !/^https:\/\//.test(config.billing.webhookUrl) && config.secureCookies) throw new Error('DEVSYNC_BILLING_WEBHOOK_URL must be https');

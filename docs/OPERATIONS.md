@@ -51,6 +51,8 @@ Migrations are forward-only and run on start (`schema_migrations` records them).
 | `DEVSYNC_CLOUD_MULTI_INSTANCE` | unset | `1` when several instances share the database (needs `DATABASE_URL`) |
 | `DEVSYNC_CLOUD_DEFAULT_LIMITS` | unset (no limits) | JSON limits for organizations without a plan, e.g. `{"projects":3,"members":5,"eventsPerMonth":100000}` |
 | `DEVSYNC_OPERATOR_TOKEN` | unset (no operator API) | Bearer token for `/v1/operator/…`, at least 32 characters |
+| `DEVSYNC_OAUTH_GITHUB_CLIENT_ID` / `…_SECRET` | unset (no button) | A GitHub OAuth app, see *Sign-in with GitHub and Google* |
+| `DEVSYNC_OAUTH_GOOGLE_CLIENT_ID` / `…_SECRET` | unset (no button) | A Google OAuth client (web application) |
 | `DEVSYNC_BILLING_WEBHOOK_URL` / `…_SECRET` | unset (no notices) | Where billing notices go (https), and the signing secret (at least 32 characters) |
 
 ```sh
@@ -58,6 +60,16 @@ DATABASE_URL=… DEVSYNC_CLOUD_PUBLIC_URL=https://devsync.example.com pnpm cloud
 ```
 
 **Email.** There is no SMTP sender yet. Verification, password reset and invitation emails go to the log or a file, so an operator has to deliver them by hand or with a relay that reads the file. Treat that file as secret: the links in it are single-use credentials.
+
+## Sign-in with GitHub and Google
+
+Both are optional. Each is shown on the sign-in page only when its client id and secret are set.
+
+- **GitHub.** Under *Settings → Developer settings → OAuth Apps*, set the callback URL to `https://<your cloud>/v1/auth/oauth/github/callback`.
+- **Google.** Create an OAuth client of type *Web application* with the authorized redirect URI `https://<your cloud>/v1/auth/oauth/google/callback`. The scopes needed are `openid email profile`.
+- **Linking.** Someone signing in with a provider is linked to an existing account only when the provider says the email is verified, and the account owner gets an email about it.
+- **New accounts.** Someone new gets an account without a password. They can set one with *Forgot your password*.
+- **The client secrets** belong with the JWT key: whoever has one can complete sign-ins as your app.
 
 ## Several instances
 

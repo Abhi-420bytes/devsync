@@ -38,7 +38,7 @@ export async function createSession(tx: Queryable, deps: Deps, userId: string, i
   return token;
 }
 
-function setSessionCookie(deps: Deps, reply: FastifyReply, token: string): void {
+export function setSessionCookie(deps: Deps, reply: FastifyReply, token: string): void {
   reply.setCookie(sessionCookieName(deps), token, {
     httpOnly: true, secure: deps.config.secureCookies, sameSite: 'lax', path: '/', maxAge: Math.floor(deps.config.ttl.sessionAbsoluteMs / 1000),
   });
@@ -125,11 +125,12 @@ export function authRoutes(deps: Deps): RouteDef[] {
         await limit(deps, reply, 'login', ip);
         await limit(deps, reply, 'loginAccount', email);
         const user = await deps.tdb.run(ANONYMOUS, async (tx) =>
-          (await tx.query<{ id: string; password_hash: string; display_name: string; email_verified_at: Date | null; disabled_at: Date | null }>(
+          (await tx.query<{ id: string; password_hash: string | null; display_name: string; email_verified_at: Date | null; disabled_at: Date | null }>(
             'SELECT id, password_hash, display_name, email_verified_at, disabled_at FROM users WHERE email_normalized = $1', [email],
           ))[0],
         );
-        const ok = user ? await deps.hasher.verify(user.password_hash, body.password) : await deps.hasher.verifyDummy(body.password);
+        // An account made through GitHub or Google has no password until one is set (same timing either way).
+        const ok = user?.password_hash ? await deps.hasher.verify(user.password_hash, body.password) : (await deps.hasher.verifyDummy(body.password), false);
         if (!user || !ok || user.disabled_at) {
           if (user) await deps.tdb.run(ANONYMOUS, (tx) => securityEvent(tx, user.id, 'login_failed', 'warning', { ip_hash: ipHash(deps, ip) }));
           throw new DevSyncError('unauthenticated', 'Invalid email or password');

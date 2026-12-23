@@ -1075,7 +1075,7 @@ The local schema relies on CHECK constraints, FTS5 virtual tables, append-only a
   - The Secret Service (Linux) check.
 
 ### 21.13 SaaS readiness (Phase 10, in progress)
-Phase 10 is split into parts. Done so far: several cloud instances, plan limits with billing notices (commit 9375897), and teams. Still to come: OAuth sign-in, an SMTP sender, and the recovery key.
+Phase 10 is split into parts. Done so far: several cloud instances, plan limits with billing notices (commit 9375897), teams (commit 2fbc16f), and sign-in with GitHub and Google. Still to come: an SMTP sender and the recovery key.
 
 - **Several instances** (`DEVSYNC_CLOUD_MULTI_INSTANCE=1`, which needs `DATABASE_URL`):
   - **Real-time notices.** Each instance LISTENs on the `devsync_sync` channel on its own connection, reconnecting after an error. A push sends `pg_notify('devsync_sync', '<projectId>:<seq>')`. Every instance then wakes its own streams for that project. Device and membership changes were already found by the streams' 2-second re-check, so they need no channel.
@@ -1133,5 +1133,29 @@ Phase 10 is split into parts. Done so far: several cloud instances, plan limits 
     - The browser test creates a team, adds a member and grants the team a project role.
     - The conformance suite covers the 10 new routes.
 - **Found and fixed (lost token rotation).** A Postgres-mode run once failed "stays signed in across a daemon restart". The daemon stopped without waiting for a token refresh in flight. The cloud had already rotated the refresh token, but the new token could be saved only after the restarted daemon had loaded the old one. The old token, presented again, looks like theft, and the cloud revokes the device: a real sign-out a developer could hit by restarting at the wrong moment. Shutdown now stops sync and the membership timer, then waits for any refresh in flight (bounded by the 15-second request timeout) before closing. `services/daemon/test/cloud-client.test.ts` holds a refresh answer back across shutdown and checks that the new token is saved.
+- **Sign-in with GitHub and Google** (migration `0006_oauth`, `services/cloud/src/modules/oauth.ts`):
+  - OAuth 2.0 authorization code with PKCE (S256). Providers are offered only when configured. `GET /v1/auth/providers` lists them for the sign-in page.
+  - **Start.** `GET /v1/auth/oauth/:provider/start?next=` is rate-limited per IP. It stores a row in `oauth_states`, so any instance can finish the flow:
+    - a hash of the state
+    - a hash of a random browser value, which is also set in a `devsync_oauth` cookie (HttpOnly, SameSite=Lax, path `/v1/auth/oauth/`, 10 minutes)
+    - the PKCE verifier
+    - the next path, which must be a path on this site; anything else becomes `/account/`
+
+    It then redirects to the provider.
+  - **Callback.** It claims the state once, whatever happens next. It requires the browser cookie to match the stored hash, which stops login CSRF and callbacks from another browser. It requires the same provider. It then redeems the code with the verifier and client secret and reads the identity:
+    - GitHub: `/user`, plus the primary email from `/user/emails` with its verified flag
+    - Google: OpenID userinfo
+  - **Accounts:**
+    - An identity already linked signs in that user.
+    - Otherwise a verified email is required. An account with the same verified email is linked, and its owner is emailed about it.
+    - An account with that email that was never verified is claimed: it becomes verified and its password is cleared, with a security event. Whoever registered it couldn't open the mail, so it may have been squatted.
+    - With no matching account, a new verified account is created without a password. Password reset sets one.
+    - Disabled accounts are refused.
+  - **Failures** redirect to `/login/?error=` with one of three generic codes. Details go to the log only.
+  - **Linked accounts.** `GET /v1/me/oauth` lists them. `DELETE /v1/me/oauth/:provider` (browser session only) refuses to remove the last way to sign in. Password sign-in to an account without a password fails exactly like a wrong password, with the same timing.
+  - The dashboard's sign-in page shows "Continue with …" buttons and the error messages. *Account → Security* lists linked accounts.
+  - **Tests:**
+    - `services/cloud/test/oauth.test.ts` (12), against a fake provider (`fake-oauth.ts`) that checks S256 PKCE, the client secret and the redirect URI: new accounts; linking by verified email; unverified provider emails refused; squatted accounts claimed; login CSRF, replayed, forged, cross-provider and expired states; provider errors; a stolen code without the verifier; open redirects; disabled accounts; unlink safety.
+    - A browser test clicks "Continue with GitHub" through the stand-in provider.
 - **Found and fixed (late sign-in callbacks).** A loaded test run failed "a dev identity blocks cloud login until logout". A request from the signed-out session could still come back "revoked" after logout. Its callback then signed out whatever identity was current, including a newer one. Likewise a late token rotation could have overwritten a newer login's credentials. Both callbacks now act only while their client is the daemon's current one.
 - **Found and fixed (shutdown hang).** Repeated `pnpm test:pg` runs sometimes hung while closing the cloud. A real-time stream that was still checking access when shutdown began registered itself after the hub had already closed every stream. It then stayed open and held the server up. The hub now ends any stream that registers after shutdown has begun (`services/cloud/test/hub.test.ts`). After the fix, six repeated runs passed. The sync test's teardown also closes the chaos proxy's connections before waiting for it.
