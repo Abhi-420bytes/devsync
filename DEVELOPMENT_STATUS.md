@@ -2,7 +2,7 @@
 
 _Last updated: 2026-12-23_
 
-## Current phase: 10 — SaaS readiness (in progress)
+## Current phase: 10 — SaaS readiness (complete)
 
 | Phase | Status |
 |---|---|
@@ -16,7 +16,7 @@ _Last updated: 2026-12-23_
 | 7 Web dashboard | **Complete** (commit fa9669c): both deploy targets, all pages; Playwright tests in Chrome pass, including Test 11 by direct URL (local and cloud) |
 | 8 Team synchronization | **Complete** (commit a72fb24): Tests 7, 14 (cross-device) and 17 (sync level) and the chaos tests (offline, dropped answers, duplicates, reordering, tampering) pass |
 | 9 Testing & stabilization | **Complete** (commit ae506c1): all 17 mandated tests automated (checked by a catalog test); PostgreSQL driver path, concurrency, performance budgets, install test, keychain, fuzzing, CI workflow, docs |
-| 10 SaaS readiness | **In progress**: several cloud instances and plan limits with billing notices (commit 9375897); teams (commit 2fbc16f); GitHub/Google sign-in (commit a652b6c); SMTP mail done (not yet committed); the recovery key to come ([§21.13](docs/ARCHITECTURE.md)) |
+| 10 SaaS readiness | **Complete**: several cloud instances and plan limits with billing notices (commit 9375897); teams (commit 2fbc16f); GitHub/Google sign-in (commit a652b6c); SMTP mail (commit fd60260); organization recovery key (Phase 10 part 5) ([§21.13](docs/ARCHITECTURE.md)) |
 
 ## Implemented functionality
 | Package | What it does |
@@ -86,7 +86,7 @@ pnpm devsync dashboard          # --no-open prints the link instead
 Environment: `DEVSYNC_HOME` (daemon folder, default `~/.devsync`), `DEVSYNC_WEB_ROOT` (dashboard export, daemon and cloud), `DEVSYNC_CLOUD_URL` (for `login`), `DEVSYNC_CLOUD_DATA` / `DEVSYNC_CLOUD_PORT` / `DEVSYNC_CLOUD_PUBLIC_URL` / `DEVSYNC_CLOUD_MAIL=console|file:<path>` / `DATABASE_URL` (cloud).
 
 ## Tests
-758 passing (`pnpm test`, 49 files), plus 6 performance budgets (`pnpm test:perf`). Phase 10 so far added: plans, limits and billing 12, several instances 3, daemon holding events over the allowance 1, hub shutdown 1, teams 7, team access across machines 1, team pages in Chrome 1, token rotation at shutdown 2, OAuth sign-in 12, OAuth in Chrome 1, SMTP 10, conformance cases for the new routes. Phase 9 added: install test 7, keychain and dev-identity switch 7, daemon fuzzing 4, envelope fuzzing 5, sync concurrency 3, test catalog 1. The whole suite also passes through the PostgreSQL driver (`pnpm test:pg`). Phase 8 added: two- and three-daemon sync with a chaos proxy 14, sync store and remote sessions 5, envelope and grants 5, conflict ids 1, and cloud conformance cases for the sync routes. Phase 7 added: dashboard end-to-end in Chrome 13, local dashboard server 9, static serving 5, extension dashboard commands 2, cloud pages 2 (replacing 1). Phase 6 added: VS Code extension integration 18. Phase 5 added: conflict engine 9 (including a property test that hunks rebuild the new text), code removal 14, collaboration end-to-end 14, Work Updates end-to-end 15, watcher 8. Phase 4 added: memory engine 31 (including property tests for the trust invariants), knowledge end-to-end 16 (including prompt retention from settings), and the MCP tests updated for opt-in tools. Phase 3 added: daemon Claude integration 17, MCP server 8, hook process and payload contracts 21, `init` 6, cloud-backed checks 2 (plus the removal test extended to hooks and MCP), activity store 3, firewall 5.
+785 passing (`pnpm test`, 51 files), plus 6 performance budgets (`pnpm test:perf`). Phase 10 so far added: plans, limits and billing 12, several instances 3, daemon holding events over the allowance 1, hub shutdown 1, teams 7, team access across machines 1, team pages in Chrome 1, token rotation at shutdown 2, OAuth sign-in 12, OAuth in Chrome 1, SMTP 10, recovery key text form 6, recovery signatures 2, recovery routes 7, loss-and-restore across daemons 1, conformance cases for the new routes. Phase 9 added: install test 7, keychain and dev-identity switch 7, daemon fuzzing 4, envelope fuzzing 5, sync concurrency 3, test catalog 1. The whole suite also passes through the PostgreSQL driver (`pnpm test:pg`). Phase 8 added: two- and three-daemon sync with a chaos proxy 14, sync store and remote sessions 5, envelope and grants 5, conflict ids 1, and cloud conformance cases for the sync routes. Phase 7 added: dashboard end-to-end in Chrome 13, local dashboard server 9, static serving 5, extension dashboard commands 2, cloud pages 2 (replacing 1). Phase 6 added: VS Code extension integration 18. Phase 5 added: conflict engine 9 (including a property test that hunks rebuild the new text), code removal 14, collaboration end-to-end 14, Work Updates end-to-end 15, watcher 8. Phase 4 added: memory engine 31 (including property tests for the trust invariants), knowledge end-to-end 16 (including prompt retention from settings), and the MCP tests updated for opt-in tools. Phase 3 added: daemon Claude integration 17, MCP server 8, hook process and payload contracts 21, `init` 6, cloud-backed checks 2 (plus the removal test extended to hooks and MCP), activity store 3, firewall 5.
 
 The master specification's test texts aren't in this repository, so test numbers are matched to the behaviour the design describes for them (**inferred**).
 
@@ -130,6 +130,7 @@ The master specification's test texts aren't in this repository, so test numbers
 | Credentials | Keychain save/load/clear with the secret never in a command line, migration from the file only after read-back, separate items per home; the dev identity refused unless enabled | `services/daemon/test/secrets.test.ts` |
 | Plans and billing | Limits refuse with 402 and roll back (projects; members, with pending invitations holding seats; monthly events, partly accepted and held by the daemon); operator API needs its token; webhooks signed, without names, retried with backoff, delivered once across dispatchers | `services/cloud/test/plans.test.ts`, `sync.test.ts` |
 | Teams | A team grant gives its members the role; the highest of direct and team roles wins everywhere (API, RLS, key holders); no escalation through teams; leaving a team locks the project on that person's machine and rotates the key | `services/cloud/test/teams.test.ts`, `sync.test.ts`, `apps/web/test/e2e.test.ts` |
+| Recovery key | Every single-character typo refused; only an org owner's device sets it, with its signature; devices wrap only epochs they hold, only for a key a current owner device signed; an owner who lost every device restores on a new one and reads the whole history; restore is owner-only, self-only and audited | `packages/crypto/test/recovery.test.ts`, `services/cloud/test/recovery.test.ts`, `sync.test.ts` |
 | SMTP mail | STARTTLS required and certificates verified; 4xx retried once; dead servers time out; no header injection; registration mail delivered and used; 503 and nothing half-done when the server is down | `services/cloud/test/smtp.test.ts` |
 | OAuth sign-in | PKCE and browser-bound state (login CSRF, replay, forgery, expiry refused); links only verified emails; squatted unverified accounts claimed with the password cleared; no open redirect; last sign-in method can't be removed | `services/cloud/test/oauth.test.ts`, `apps/web/test/e2e.test.ts` |
 | Several instances | A push on one instance reaches a stream on another; login limits shared; `/readyz` | `services/cloud/test/multi-instance.test.ts` |
@@ -160,7 +161,7 @@ Also run by hand in Phase 5 (scratch daemon and repo, on Node 24): an agent turn
 - Native Windows is refused (no named-pipe access control); WSL works like Linux.
 - The CI workflow hasn't run yet (no remote), so Linux and real PostgreSQL 17 haven't been exercised; locally everything passes on macOS, PGlite and the driver over the wire protocol.
 - Synced events are signed by the device and encrypted with the project key; the local log is hash-chained. The cloud's device registry is trusted to list the right devices: a cloud that lied about a device's keys could make a receiver accept that device's events (key transparency is not built).
-- Rotation protects new events only: whoever already had an old key can still read what was encrypted with it (§13.4). The org recovery key (§13.4) is not built yet; if every device holding a key is lost, events under it can't be read again.
+- Rotation protects new events only: whoever already had an old key can still read what was encrypted with it (§13.4). The org recovery key (§13.4) can read every project of its organization together with an owner's sign-in; it must be kept offline, and epochs are covered only once a device holding them has synced after the key was made.
 - A pull stops at an event it can't verify (fail closed). If the cloud keeps serving an altered event, sync for that project stays stopped until it is fixed; `devsync sync` and `sync.status` show where.
 - The receiver doesn't check the author's role for each event (role history isn't known locally); it relies on the cloud's check at push time.
 - Several cloud instances share real-time notices (PostgreSQL LISTEN/NOTIFY) and rate limits (a table) when `DEVSYNC_CLOUD_MULTI_INSTANCE=1`. The cross-instance stream test runs on PGlite and needs a real PostgreSQL server for the driver path (CI).
@@ -180,6 +181,7 @@ D1–D6 taken as recommended in [§19](docs/ARCHITECTURE.md). D7 decided: prompt
 - 2026-12-23: Added **Work Updates** ([§20](docs/ARCHITECTURE.md)): the developer clicks Update, reviews a draft of their prompts and what changed (no code), and publishes it to the team's agents.
 - 2026-12-23: [§20.7](docs/ARCHITECTURE.md): developer 2's Claude answers questions about developer 1's work from DevSync records, always naming the developer and date (`ask_team_history`).
 - 2026-12-23: Implementation notes [§21](docs/ARCHITECTURE.md): AEAD construction, hand-written SQL migrations for SQLite, schema additions, runtime details.
+- 2026-12-23: Organization recovery key [§21.13](docs/ARCHITECTURE.md): made and shown once on an owner's machine, vouched for by the owner device's signature, wrapped for by every member device, restored through an owner-only self-grant.
 - 2026-12-23: SMTP mail [§21.13](docs/ARCHITECTURE.md): encrypted by default, bounded timeouts, one retry, 503 on failure.
 - 2026-12-23: GitHub and Google sign-in [§21.13](docs/ARCHITECTURE.md): authorization code + PKCE, browser-bound state in the database, linking only verified emails.
 - 2026-12-23: Teams [§21.13](docs/ARCHITECTURE.md): one role function for direct, team and org-owner access; no escalation through teams; dashboard Teams tab.
@@ -195,7 +197,7 @@ D1–D6 taken as recommended in [§19](docs/ARCHITECTURE.md). D7 decided: prompt
 
 ## Environment notes
 - System Node is 20.19.2 (end-of-life). The project pins **Node 24.24.0** through `.npmrc` (`use-node-version`); pnpm downloads it into its own folder and uses it for all scripts here.
-- pnpm 9.15.4. Git on `main`: Phases 1–9 committed (aac8cd0, 832542c, a6a33c6, dd100b6, 0a0cc17, a3f9274, e5aafc2, fa9669c, a72fb24, ae506c1) and Phase 10 parts 1–3 (9375897, 2fbc16f, a652b6c); SMTP not yet committed.
+- pnpm 9.15.4. Git on `main`: Phases 1–9 committed (aac8cd0, 832542c, a6a33c6, dd100b6, 0a0cc17, a3f9274, e5aafc2, fa9669c, a72fb24, ae506c1) and Phase 10 parts 1–5 (9375897, 2fbc16f, a652b6c, fd60260, and the recovery key commit after it).
 - Google Chrome is installed; the dashboard's Playwright tests drive it through `playwright-core` (no browser download).
 - VS Code 1.147 is installed. The extension targets `^1.100.0`. Press F5 (**Run DevSync extension**) to try it in an Extension Development Host.
 - Run the CLI from source with Node 24 (`pnpm exec tsx apps/cli/src/main.ts …`): under the system Node 20 the native SQLite module crashes.

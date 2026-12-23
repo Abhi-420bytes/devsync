@@ -21,6 +21,8 @@ export const PULL_MAX_EVENTS = 500;
 const CIPHERTEXT_MAX = 256 * 1024;
 
 const b64url = (max: number) => z.string().min(1).max(max).regex(/^[A-Za-z0-9_-]+$/);
+/** A base64url string of at most `max` characters. */
+export const b64urlSchema = b64url;
 const Id = z.string().min(1).max(100);
 
 export const WireHeader = z.strictObject({
@@ -112,6 +114,51 @@ export function signGrant(projectId: string, epoch: number, g: Omit<Grant, 'sig'
 export function verifyGrant(projectId: string, epoch: number, g: Grant, signPublicKey: string): boolean {
   try {
     return verify(signPublicKey, grantBytes(projectId, epoch, g), Buffer.from(g.sig, 'base64url'));
+  } catch {
+    return false;
+  }
+}
+
+// ── Organization recovery key (§13.4) ──────────────────────────────────────────────────
+
+/** The context a project key is wrapped under for an organization recovery key. */
+export const recoveryContext = (projectId: string, epoch: number, keyId: string): string => `project-key/${projectId}/${epoch}/recovery:${keyId}`;
+
+const recoveryKeyBytes = (orgId: string, keyId: string, publicKey: string) =>
+  Buffer.from(canonicalJson({ t: 'devsync/v1/recovery-key', o: orgId, k: keyId, p: publicKey }), 'utf8');
+
+/** An org owner's device vouches for a recovery public key: devices wrap keys for it only with this signature. */
+export function signRecoveryKey(orgId: string, keyId: string, publicKey: string, signPrivateKey: Buffer): string {
+  return sign(signPrivateKey, recoveryKeyBytes(orgId, keyId, publicKey)).toString('base64url');
+}
+
+export function verifyRecoveryKey(orgId: string, keyId: string, publicKey: string, signature: string, signPublicKey: string): boolean {
+  try {
+    return verify(signPublicKey, recoveryKeyBytes(orgId, keyId, publicKey), Buffer.from(signature, 'base64url'));
+  } catch {
+    return false;
+  }
+}
+
+/** One project key epoch wrapped for the recovery key, signed by the device that wrapped it. */
+export const RecoveryGrant = z.strictObject({
+  epoch: z.int().min(1).max(1_000_000),
+  ephemeralPublicKey: b64url(100),
+  box: b64url(200),
+  sig: b64url(100),
+});
+export type RecoveryGrant = z.infer<typeof RecoveryGrant>;
+
+const recoveryGrantBytes = (projectId: string, keyId: string, g: Omit<RecoveryGrant, 'sig'>) =>
+  Buffer.from(canonicalJson({ t: 'devsync/v1/recovery-grant', p: projectId, e: g.epoch, k: keyId, ek: g.ephemeralPublicKey, b: g.box }), 'utf8');
+
+export function signRecoveryGrant(projectId: string, keyId: string, g: Omit<RecoveryGrant, 'sig'>, signPrivateKey: Buffer): RecoveryGrant {
+  return { ...g, sig: sign(signPrivateKey, recoveryGrantBytes(projectId, keyId, g)).toString('base64url') };
+}
+
+export function verifyRecoveryGrant(projectId: string, keyId: string, g: RecoveryGrant, signPublicKey: string): boolean {
+  try {
+    return verify(signPublicKey, recoveryGrantBytes(projectId, keyId, g), Buffer.from(g.sig, 'base64url'));
   } catch {
     return false;
   }

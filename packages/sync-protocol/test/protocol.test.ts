@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { generateAgreementKeyPair, generateSigningKeyPair, randomKey, unwrapKey, wrapKey } from '@devsync/crypto';
-import { Wire, keyContext, openEvent, sealEvent, signGrant, verifyGrant, verifyWire, wireHash, type WireHeader } from '@devsync/sync-protocol';
+import {
+  RecoveryGrant, Wire, keyContext, openEvent, recoveryContext, sealEvent, signGrant, signRecoveryGrant, signRecoveryKey, verifyGrant, verifyRecoveryGrant, verifyRecoveryKey,
+  verifyWire, wireHash, type WireHeader,
+} from '@devsync/sync-protocol';
 
 const header = (over: Partial<WireHeader> = {}): WireHeader => ({
   v: 1, event_id: '0190a4c2-6f1e-7a3b-8c4d-5e6f7a8b9c0d', org_id: '0190a4c2-6f1e-7a3b-8c4d-000000000001', project_id: '0190a4c2-6f1e-7a3b-8c4d-000000000002',
@@ -60,5 +63,40 @@ describe('sync envelope', () => {
     expect(verifyGrant(header().org_id, 2, g, dev.publicKey)).toBe(false);
     expect(verifyGrant(p, 2, { ...g, deviceId: header().author_user_id }, dev.publicKey)).toBe(false);
     expect(verifyGrant(p, 2, g, generateSigningKeyPair().publicKey)).toBe(false);
+  });
+});
+
+describe('recovery key signatures (§13.4)', () => {
+  const owner = generateSigningKeyPair();
+  const other = generateSigningKeyPair();
+  const org = '0190a4c2-6f1e-7a3b-8c4d-000000000001';
+  const project = '0190a4c2-6f1e-7a3b-8c4d-000000000002';
+  const keyId = '0190a4c2-6f1e-7a3b-8c4d-000000000009';
+
+  it('a recovery key signature binds the org, key id and public key', () => {
+    const rk = generateAgreementKeyPair();
+    const sig = signRecoveryKey(org, keyId, rk.publicKey, owner.privateKey);
+    expect(verifyRecoveryKey(org, keyId, rk.publicKey, sig, owner.publicKey)).toBe(true);
+    expect(verifyRecoveryKey(org, keyId, rk.publicKey, sig, other.publicKey)).toBe(false);
+    expect(verifyRecoveryKey(project, keyId, rk.publicKey, sig, owner.publicKey)).toBe(false);
+    expect(verifyRecoveryKey(org, keyId, generateAgreementKeyPair().publicKey, sig, owner.publicKey)).toBe(false);
+    expect(verifyRecoveryKey(org, keyId, rk.publicKey, 'garbage', owner.publicKey)).toBe(false);
+  });
+
+  it('a recovery grant unwraps only in its own project, epoch and key id, and its signature covers all three', () => {
+    const rk = generateAgreementKeyPair();
+    const key = randomKey();
+    const w = wrapKey(rk.publicKey, key, recoveryContext(project, 2, keyId));
+    const g = signRecoveryGrant(project, keyId, { epoch: 2, ephemeralPublicKey: w.ephemeralPublicKey, box: w.box.toString('base64url') }, owner.privateKey);
+    expect(RecoveryGrant.parse(g)).toEqual(g);
+    expect(verifyRecoveryGrant(project, keyId, g, owner.publicKey)).toBe(true);
+    expect(verifyRecoveryGrant(project, keyId, { ...g, epoch: 3 }, owner.publicKey)).toBe(false);
+    expect(verifyRecoveryGrant(org, keyId, g, owner.publicKey)).toBe(false);
+    expect(verifyRecoveryGrant(project, org, g, owner.publicKey)).toBe(false);
+    expect(verifyRecoveryGrant(project, keyId, g, other.publicKey)).toBe(false);
+    expect(unwrapKey(rk, w, recoveryContext(project, 2, keyId)).equals(key)).toBe(true);
+    expect(() => unwrapKey(rk, w, recoveryContext(project, 3, keyId))).toThrow();
+    // A recovery wrap is never valid as a device grant, and the other way round.
+    expect(() => unwrapKey(rk, w, keyContext(project, 2, keyId))).toThrow();
   });
 });

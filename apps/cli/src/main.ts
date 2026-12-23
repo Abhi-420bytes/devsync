@@ -17,6 +17,9 @@ const USAGE = `devsync <command>
   logout                                     sign out and revoke this device
   dev-identity --email <e> --name <n>        local development identity, no cloud (Phase 1)
   org list | org create --name <n> --slug <s>
+  recovery create --org <id>                 make the organization's recovery key (owners; shown once, write it down)
+  recovery status --org <id>                 the current recovery key's fingerprint and how many key epochs it covers
+  recovery restore --org <id>                after losing every device: type the recovery key (read from stdin) to get project keys back
   project register --name <n> --org <id> [--repo <dir>]   create a cloud project for a repository (default: current dir)
   project available                          cloud projects you belong to, bound here or not
   project bind --project <id> [--repo <dir>] bind a project you were invited to to your clone
@@ -114,6 +117,39 @@ function need(name: 'email' | 'name' | 'org' | 'slug' | 'project'): string {
 }
 
 class UsageError extends Error {}
+
+/** One secret line from stdin: not echoed when typed at a terminal, never taken from argv (shell history, ps). */
+async function readSecret(prompt: string): Promise<string> {
+  const stdin = process.stdin;
+  if (!stdin.isTTY) {
+    const chunks: Buffer[] = [];
+    for await (const chunk of stdin) chunks.push(Buffer.from(chunk as Buffer));
+    return Buffer.concat(chunks).toString('utf8').trim();
+  }
+  process.stderr.write(prompt);
+  stdin.setRawMode(true);
+  stdin.resume();
+  return new Promise((done, fail) => {
+    let text = '';
+    const onData = (buf: Buffer) => {
+      for (const ch of buf.toString('utf8')) {
+        if (ch === '\r' || ch === '\n' || ch === '\u0004') return finish(null);
+        if (ch === '\u0003') return finish(new UsageError('cancelled'));
+        if (ch === '\u007f' || ch === '\b') text = text.slice(0, -1);
+        else if (ch >= ' ') text += ch;
+      }
+    };
+    const finish = (err: Error | null) => {
+      stdin.off('data', onData);
+      stdin.setRawMode(false);
+      stdin.pause();
+      process.stderr.write('\n');
+      if (err) fail(err);
+      else done(text.trim());
+    };
+    stdin.on('data', onData);
+  });
+}
 
 function print(data: unknown, human: () => string): void {
   console.log(values.json ? JSON.stringify(data, null, 2) : human());
@@ -229,6 +265,45 @@ async function main(): Promise<void> {
       if (sub === 'create') {
         const o = await withClient((c) => c.call<{ id: string; slug: string }>('org.create', { name: need('name'), slug: need('slug') }));
         print(o, () => `created organization ${o.slug} (${o.id})`);
+        return;
+      }
+      break;
+    }
+    case 'recovery': {
+      type Status = { key: { keyId: string; fingerprint: string; createdAt: string } | null; coverage: { epochs: number; covered: number } | null };
+      if (sub === 'create') {
+        personOnly('Creating a recovery key');
+        const orgId = need('org');
+        const r = await withClient((c) => c.call<{ keyId: string; fingerprint: string; recoveryKey: string }>('recovery.create', { orgId }));
+        print(r, () => [
+          'Recovery key for this organization (shown once; DevSync does not keep it):',
+          '',
+          `    ${r.recoveryKey}`,
+          '',
+          `fingerprint ${r.fingerprint}`,
+          'Write it down and keep it somewhere safe and offline. Anyone with it and an owner sign-in can read every project.',
+          'Any earlier recovery key of this organization no longer works. Member devices wrap their keys for this one as they sync.',
+        ].join('\n'));
+        return;
+      }
+      if (sub === 'status') {
+        const r = await withClient((c) => c.call<Status>('recovery.status', { orgId: need('org') }));
+        print(r, () => (r.key
+          ? `recovery key ${r.key.fingerprint} (created ${r.key.createdAt}) · covers ${r.coverage?.covered ?? 0} of ${r.coverage?.epochs ?? 0} project key epochs`
+          : 'no recovery key; an owner can make one with: devsync recovery create --org <id>'));
+        return;
+      }
+      if (sub === 'restore') {
+        personOnly('Restoring from the recovery key');
+        const orgId = need('org');
+        const recoveryKey = await readSecret('Recovery key (input hidden): ');
+        if (!recoveryKey) throw new UsageError('no recovery key given');
+        const r = await withClient((c) => c.call<{ fingerprint: string; projects: Array<{ projectId: string; restored: number[]; skipped: number }> }>('recovery.restore', { orgId, recoveryKey }));
+        print(r, () => [
+          `restored with recovery key ${r.fingerprint}:`,
+          ...r.projects.map((p) => `${p.projectId}: key epochs ${p.restored.join(', ') || 'none'}${p.skipped ? ` · ${p.skipped} grant(s) ignored (bad signature)` : ''}`),
+          'Bind each project to your clone (devsync project bind) to sync its history.',
+        ].join('\n'));
         return;
       }
       break;

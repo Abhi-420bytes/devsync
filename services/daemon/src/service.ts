@@ -3,7 +3,8 @@ import { basename, dirname, isAbsolute, join } from 'node:path';
 import { authorize, type Action, type UserPrincipal } from '@devsync/authorization';
 import { isAnalyzable } from '@devsync/conflict-engine';
 import { DevSyncError, notFound, sha256Hex, uuidv7, type Logger } from '@devsync/core';
-import { generateAgreementKeyPair, generateSigningKeyPair, sign } from '@devsync/crypto';
+import { decodeRecoveryKey, generateAgreementKeyPair, generateRecoveryKey, generateSigningKeyPair, recoveryFingerprint, sign, unwrapKey, wrapKey } from '@devsync/crypto';
+import { keyContext, recoveryContext, signGrant, signRecoveryKey, verifyRecoveryGrant } from '@devsync/sync-protocol';
 import {
   ALL_PROJECTIONS, ActivityStore, CollabStore, ControlStore, EventStore, KnowledgeStore, ProjectionRunner, SyncStore, openProjectDb, queryFileChanges, type Db, type LocalIdentity,
   type MemberEntry, type ProjectBinding,
@@ -116,6 +117,8 @@ function realPathOf(path: string): string {
 }
 const EditorSavedParams = z.strictObject({ path: z.string().min(1).max(4096) });
 const SyncNowParams = z.strictObject({ projectId: z.uuid().optional() });
+const RecoveryOrgParams = z.strictObject({ orgId: z.uuid() });
+const RecoveryRestoreParams = z.strictObject({ orgId: z.uuid(), recoveryKey: z.string().min(10).max(200) });
 const DecisionListParams = z.strictObject({ projectId: z.uuid(), status: z.enum(['proposed', 'approved', 'rejected', 'superseded']).optional() });
 
 interface PendingLogin {
@@ -427,6 +430,13 @@ export class DaemonService implements ProjectAccess {
       const { projectId } = parse(ProjectId, p);
       this.project(projectId, 'project.read');
       return { ...this.sync.status(projectId), cloud: this.cloud !== null, rejects: this.handle(projectId).sync.rejects(20) };
+    },
+    // ── Organization recovery key (§13.4) ──
+    'recovery.create': (p) => this.createRecoveryKey(parse(RecoveryOrgParams, p).orgId),
+    'recovery.status': (p) => this.requireCloud().call('GET', `/v1/orgs/${parse(RecoveryOrgParams, p).orgId}/recovery-key`),
+    'recovery.restore': (p) => {
+      const { orgId, recoveryKey } = parse(RecoveryRestoreParams, p);
+      return this.restoreFromRecoveryKey(orgId, recoveryKey);
     },
     'project.verify': (p) => {
       const broken = this.project(parse(ProjectRef, p).projectId, 'project.read').events.verifyChain();
@@ -866,6 +876,76 @@ export class DaemonService implements ProjectAccess {
       refreshMemberships: () => this.refreshMemberships(),
       log: this.log,
     };
+  }
+
+  private recoveryDevice() {
+    const me = this.syncHost().device();
+    if (!this.cloud || !me) throw new DevSyncError('invalid_input', 'The recovery key needs a signed-in DevSync Cloud device');
+    return { cloud: this.cloud, me };
+  }
+
+  /**
+   * Make a new organization recovery key on this machine (§13.4). The private half is shown once and never stored or
+   * sent; the cloud keeps the public half signed by this owner device, and member devices then wrap their keys for it.
+   */
+  private async createRecoveryKey(orgId: string): Promise<{ keyId: string; fingerprint: string; recoveryKey: string }> {
+    const { cloud, me } = this.recoveryDevice();
+    const k = generateRecoveryKey();
+    const keyId = uuidv7();
+    await cloud.call('POST', `/v1/orgs/${orgId}/recovery-key`, { keyId, publicKey: k.publicKey, signature: signRecoveryKey(orgId, keyId, k.publicKey, me.sign.privateKey) });
+    this.sync.recheckRecovery();
+    return { keyId, fingerprint: recoveryFingerprint(k.publicKey), recoveryKey: k.text };
+  }
+
+  /**
+   * After losing every device: unwrap the project keys teammates' devices wrapped for the recovery key and grant them to
+   * this device. A grant counts only if a device registered in that project signed it, so the cloud can't slip in a
+   * key of its own. The recovery key itself stays in memory for this call only.
+   */
+  private async restoreFromRecoveryKey(orgId: string, text: string) {
+    const { cloud, me } = this.recoveryDevice();
+    let kp: ReturnType<typeof decodeRecoveryKey>;
+    try {
+      kp = decodeRecoveryKey(text);
+    } catch (err) {
+      throw new DevSyncError('invalid_input', err instanceof Error ? err.message : 'This is not a DevSync recovery key');
+    }
+    type Row = { projectId: string; epoch: number; keyId: string; publicKey: string; ephemeralPublicKey: string; box: string; sig: string; wrappedByDevice: string };
+    const rows = (await cloud.call<Row[]>('GET', `/v1/orgs/${orgId}/recovery-grants`)).filter((r) => r.publicKey === kp.publicKey);
+    if (rows.length === 0) {
+      throw new DevSyncError('invalid_input', `No project keys are wrapped for this recovery key (fingerprint ${recoveryFingerprint(kp.publicKey)}); check it is this organization's current key`);
+    }
+    const projects: { projectId: string; restored: number[]; skipped: number }[] = [];
+    for (const projectId of new Set(rows.map((r) => r.projectId))) {
+      const registry = new Map((await cloud.call<RegistryDevice[]>('GET', `/v1/sync/projects/${projectId}/devices`)).map((d) => [d.deviceId, d]));
+      const done = new Set<number>();
+      let skipped = 0;
+      for (const r of rows.filter((x) => x.projectId === projectId)) {
+        if (done.has(r.epoch)) continue;
+        const by = registry.get(r.wrappedByDevice);
+        const g = { epoch: r.epoch, ephemeralPublicKey: r.ephemeralPublicKey, box: r.box, sig: r.sig };
+        let key: Buffer;
+        try {
+          if (!by || !verifyRecoveryGrant(projectId, r.keyId, g, by.signPublicKey)) throw new Error('bad signature');
+          key = unwrapKey(kp, { ephemeralPublicKey: r.ephemeralPublicKey, box: Buffer.from(r.box, 'base64url') }, recoveryContext(projectId, r.epoch, r.keyId));
+        } catch {
+          skipped += 1;
+          this.log.warn({ projectId, epoch: r.epoch }, 'ignoring a recovery grant that is not signed by a project device or does not unwrap');
+          continue;
+        }
+        const w = wrapKey(me.kx.publicKey, key, keyContext(projectId, r.epoch, me.deviceId));
+        const grant = signGrant(projectId, r.epoch, { deviceId: me.deviceId, ephemeralPublicKey: w.ephemeralPublicKey, box: w.box.toString('base64url') }, me.sign.privateKey);
+        await cloud.call('POST', `/v1/sync/projects/${projectId}/keys/${r.epoch}/recover`, { grant });
+        done.add(r.epoch);
+      }
+      projects.push({ projectId, restored: [...done].sort((a, b) => a - b), skipped });
+    }
+    await this.refreshMemberships().catch((err: unknown) => this.log.warn({ err }, 'member list not refreshed after restore'));
+    const bound = new Set(this.syncHost().projects().map((x) => x.projectId));
+    for (const { projectId } of projects) {
+      if (bound.has(projectId)) await this.sync.syncProject(projectId, { force: true }).catch(() => undefined);
+    }
+    return { fingerprint: recoveryFingerprint(kp.publicKey), projects };
   }
 
   /** Teammates' registered device keys: approvals they signed on their machines are checked against these. */

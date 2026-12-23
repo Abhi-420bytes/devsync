@@ -59,7 +59,8 @@ So the cloud can see *who* worked on *which project* *when*, and how much. It ca
 
 - **Device registry trust.** Which devices belong to which person comes from the cloud. Because keys aren't independently verified (no key transparency), a compromised cloud that registered a device of its own for a member could make its events look like that member's.
 - **Old keys.** Removing a member or revoking a device rotates the project key for new events. Anything encrypted earlier stays readable to whoever already held the old key.
-- **No recovery key yet.** If every device holding a project key is lost, events encrypted with that key can't be read again. Teammates' machines keep their own decrypted copies.
+- **The recovery key is a master key.** Whoever holds an organization's recovery key and an org owner's sign-in can read every project in it. Keep it offline. Making a new one retires the old one for new wraps, but wraps already made for the old key stay in the database. If the old key leaks, rotate project keys too (remove and re-add a device, or revoke one). Without a recovery key, losing every device that holds a project key means events under that key can't be read again.
+- **Recovery coverage lags.** An epoch is covered only once a device holding it has synced after the recovery key was made. `devsync recovery status` shows how much is covered.
 - **Per-event role checks happen in the cloud.** A receiving machine doesn't re-check that the author's role allowed each event type, because it doesn't know role history.
 - **Locks are advisory.** A locked file makes Claude Code ask before another agent edits it, but a person can approve, and shell commands aren't checked.
 - **Local dashboard cookie.** Browsers don't isolate cookies by port, so another web server on 127.0.0.1 could receive the dashboard cookie if your browser visits it. Exploiting that needs another program running as you.

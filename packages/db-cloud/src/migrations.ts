@@ -730,6 +730,54 @@ CREATE INDEX oauth_states_expires ON oauth_states(expires_at);
 GRANT SELECT, INSERT, UPDATE ON oauth_states TO devsync_app;
 `,
   },
+  {
+    // Phase 10: organization recovery keys (§13.4). Only the public half is here; every project key epoch is wrapped
+    // for it by member devices, so an org owner holding the written-down private key can recover after losing every
+    // device. The cloud can't read any of it.
+    id: '0007_recovery',
+    up: `
+CREATE TABLE org_recovery_keys (
+  id                uuid PRIMARY KEY,
+  org_id            uuid NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+  public_key        text NOT NULL,
+  signature         text NOT NULL,
+  signed_by_device  uuid NOT NULL REFERENCES devices(id),
+  created_by        uuid NOT NULL REFERENCES users(id),
+  created_at        timestamptz NOT NULL DEFAULT now(),
+  retired_at        timestamptz
+);
+-- One current key per organization; replaced keys stay so their grants can still be used.
+CREATE UNIQUE INDEX org_recovery_keys_current ON org_recovery_keys(org_id) WHERE retired_at IS NULL;
+
+CREATE TABLE project_recovery_grants (
+  org_id                uuid NOT NULL,
+  project_id            uuid NOT NULL,
+  epoch                 int NOT NULL,
+  recovery_key_id       uuid NOT NULL REFERENCES org_recovery_keys(id) ON DELETE CASCADE,
+  ephemeral_public_key  text NOT NULL,
+  box                   text NOT NULL,
+  sig                   text NOT NULL,
+  wrapped_by_device     uuid NOT NULL REFERENCES devices(id),
+  created_at            timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (project_id, epoch, recovery_key_id, wrapped_by_device),
+  FOREIGN KEY (org_id, project_id) REFERENCES projects(org_id, id) ON DELETE CASCADE
+);
+CREATE TRIGGER recovery_grants_append_only BEFORE UPDATE ON project_recovery_grants FOR EACH ROW EXECUTE FUNCTION forbid_change('recovery grant');
+
+ALTER TABLE org_recovery_keys ENABLE ROW LEVEL SECURITY;
+ALTER TABLE org_recovery_keys FORCE ROW LEVEL SECURITY;
+ALTER TABLE project_recovery_grants ENABLE ROW LEVEL SECURITY;
+ALTER TABLE project_recovery_grants FORCE ROW LEVEL SECURITY;
+-- The public key is no secret: every member's devices need it. Only org owners set or replace it.
+CREATE POLICY ork_select ON org_recovery_keys FOR SELECT TO devsync_app USING (app_org_role(org_id) IS NOT NULL);
+CREATE POLICY ork_insert ON org_recovery_keys FOR INSERT TO devsync_app WITH CHECK (app_org_role(org_id) = 'OWNER' AND created_by = app_user_id());
+CREATE POLICY ork_update ON org_recovery_keys FOR UPDATE TO devsync_app USING (app_org_role(org_id) = 'OWNER') WITH CHECK (app_org_role(org_id) = 'OWNER');
+CREATE POLICY prg_select ON project_recovery_grants FOR SELECT TO devsync_app USING (app_project_role(project_id) IS NOT NULL);
+CREATE POLICY prg_insert ON project_recovery_grants FOR INSERT TO devsync_app WITH CHECK (app_project_role(project_id) IS NOT NULL);
+GRANT SELECT, INSERT, UPDATE ON org_recovery_keys TO devsync_app;
+GRANT SELECT, INSERT ON project_recovery_grants TO devsync_app;
+`,
+  },
 ];
 
 /** Apply pending migrations as the schema owner, each in its own transaction. Returns the ids applied. */

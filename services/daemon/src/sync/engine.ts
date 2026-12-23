@@ -1,8 +1,9 @@
 import { authorize, eventAction, type UserPrincipal } from '@devsync/authorization';
 import { DevSyncError, type Logger } from '@devsync/core';
-import { randomKey, unwrapKey, wrapKey, type KeyPairMaterial } from '@devsync/crypto';
+import { randomKey, recoveryFingerprint, unwrapKey, wrapKey, type KeyPairMaterial } from '@devsync/crypto';
 import type { SyncStore } from '@devsync/db-local';
 import {
+  recoveryContext, signRecoveryGrant, verifyRecoveryKey,
   type Grant, PULL_MAX_EVENTS, PUSH_MAX_BYTES, PUSH_MAX_EVENTS, Wire, keyContext, openEvent, sealEvent, signGrant, verifyGrant, verifyWire, wireHash, wireSize,
   type WireHeader,
 } from '@devsync/sync-protocol';
@@ -58,6 +59,8 @@ export interface ProjectSyncStatus {
   lastSyncAt: string | null;
   lastError: string | null;
   rejected: number;
+  /** The organization recovery key this device wraps keys for (its fingerprint), or why it doesn't (§13.4). */
+  recovery: { fingerprint: string | null; covered: boolean; problem: string | null };
 }
 
 interface KeysResponse {
@@ -83,6 +86,14 @@ interface ProjectState {
   online: boolean;
   backoffUntil: number;
   failures: number;
+  recovery: { checkedAt: number; epochs: number; fingerprint: string | null; covered: boolean; problem: string | null };
+}
+
+const RECOVERY_RECHECK_MS = 60_000;
+interface RecoveryInfo {
+  orgId: string;
+  key: { keyId: string; publicKey: string; signature: string; signedByDevice: string } | null;
+  covered: number[];
 }
 
 /** Pull stops here: the event can't be applied yet (or ever, if the cloud altered it). Retried on the next round. */
@@ -122,10 +133,15 @@ export class SyncEngine {
   private st(projectId: string): ProjectState {
     let s = this.state.get(projectId);
     if (!s) {
-      s = { keys: new Map(), epoch: null, registry: new Map(), lastSyncAt: null, lastError: null, online: false, backoffUntil: 0, failures: 0 };
+      s = { keys: new Map(), epoch: null, registry: new Map(), lastSyncAt: null, lastError: null, online: false, backoffUntil: 0, failures: 0, recovery: { checkedAt: 0, epochs: 0, fingerprint: null, covered: false, problem: null } };
       this.state.set(projectId, s);
     }
     return s;
+  }
+
+  /** The organization's recovery key changed: check it on the next round instead of after the usual minute. */
+  recheckRecovery(): void {
+    for (const s of this.state.values()) s.recovery.checkedAt = 0;
   }
 
   status(projectId: string): ProjectSyncStatus {
@@ -134,6 +150,7 @@ export class SyncEngine {
     return {
       projectId, online: s.online, keyEpoch: s.epoch, pending: store.pendingCount(), lastPulledSeq: store.state().lastPulledSeq,
       lastSyncAt: s.lastSyncAt, lastError: s.lastError, rejected: store.rejects(1000).length,
+      recovery: { fingerprint: s.recovery.fingerprint, covered: s.recovery.covered, problem: s.recovery.problem },
     };
   }
 
@@ -176,6 +193,7 @@ export class SyncEngine {
     try {
       await this.refreshRegistry(cloud, projectId);
       await this.manageKeys(cloud, me, projectId);
+      await this.coverRecovery(cloud, me, projectId);
       await this.push(cloud, me, project, force);
       const got = await this.pull(cloud, me, projectId);
       if (got.length) this.host.applied(projectId, got);
@@ -236,6 +254,46 @@ export class SyncEngine {
         const grants = k.missing.filter((m) => m.epoch === epoch).map((d) => this.grant(projectId, epoch, d.deviceId, d.kxPublicKey, key, me));
         await cloud.call('POST', `/v1/sync/projects/${projectId}/keys/${epoch}/grants`, { grants });
       }
+    }
+  }
+
+  /**
+   * Wrap every key epoch this device holds for the organization's recovery key (§13.4), if an org owner's device
+   * vouched for that key. Checked again when the held epochs change, or after a minute. Never fails the sync round.
+   */
+  private async coverRecovery(cloud: CloudClient, me: DeviceKeys, projectId: string): Promise<void> {
+    const s = this.st(projectId);
+    const r = s.recovery;
+    if (s.keys.size === 0 || (s.keys.size === r.epochs && r.checkedAt > 0 && Date.now() - r.checkedAt < RECOVERY_RECHECK_MS)) return;
+    try {
+      const info = await cloud.call<RecoveryInfo>('GET', `/v1/sync/projects/${projectId}/recovery`);
+      r.checkedAt = Date.now();
+      r.epochs = s.keys.size;
+      if (!info.key) {
+        Object.assign(r, { fingerprint: null, covered: false, problem: null });
+        return;
+      }
+      const k = info.key;
+      r.fingerprint = recoveryFingerprint(k.publicKey);
+      // The cloud could offer a key of its own: only one signed by a current owner device of this project is used.
+      const signer = s.registry.get(k.signedByDevice);
+      if (!signer || signer.revoked || signer.role !== 'OWNER' || !verifyRecoveryKey(info.orgId, k.keyId, k.publicKey, k.signature, signer.signPublicKey)) {
+        if (r.problem === null) this.host.log.warn({ projectId }, 'ignoring a recovery key not signed by a current owner device');
+        Object.assign(r, { covered: false, problem: 'The recovery key is not signed by a current owner device; an owner should create a new one' });
+        return;
+      }
+      const missing = [...s.keys.keys()].filter((e) => !info.covered.includes(e));
+      if (missing.length) {
+        const grants = missing.map((epoch) => {
+          const w = wrapKey(k.publicKey, s.keys.get(epoch) as Buffer, recoveryContext(projectId, epoch, k.keyId));
+          return signRecoveryGrant(projectId, k.keyId, { epoch, ephemeralPublicKey: w.ephemeralPublicKey, box: w.box.toString('base64url') }, me.sign.privateKey);
+        });
+        await cloud.call('POST', `/v1/sync/projects/${projectId}/recovery-grants`, { keyId: k.keyId, grants });
+      }
+      Object.assign(r, { covered: true, problem: null });
+    } catch (err) {
+      r.checkedAt = Date.now();
+      if (!isNetwork(err)) this.host.log.warn({ err, projectId }, 'could not update recovery grants');
     }
   }
 

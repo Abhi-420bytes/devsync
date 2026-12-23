@@ -100,7 +100,7 @@ interface Dev {
   cloudUrl: string;
   repo: string;
 }
-interface Status { projectId: string; online: boolean; keyEpoch: number | null; pending: number; lastPulledSeq: number; lastError: string | null; rejected: number }
+interface Status { projectId: string; online: boolean; keyEpoch: number | null; pending: number; lastPulledSeq: number; lastError: string | null; rejected: number; recovery: { fingerprint: string | null; covered: boolean; problem: string | null } }
 type HookOut = { additionalContext?: string };
 
 let t: TestCloud;
@@ -533,5 +533,79 @@ describe('roles and revocation at the sync level (Test 17)', () => {
       'SELECT g.epoch FROM project_key_grants g JOIN devices d ON d.id = g.device_id WHERE g.project_id = $1 AND d.user_id = $2 ORDER BY g.epoch', [projectId, carol.user.id],
     );
     expect(grants.map((g) => g.epoch)).not.toContain(4);
+  });
+});
+
+describe('organization recovery key (§13.4, Phase 10)', () => {
+  it('an owner who loses every device restores the project keys on a new one and reads the whole history', async () => {
+    const orgId = (await t.cloud.deps.owner.query<{ org_id: string }>('SELECT org_id FROM projects WHERE id = $1', [projectId]))[0]!.org_id;
+    expect(await alice.client.call('recovery.status', { orgId })).toEqual({ key: null, coverage: null });
+    const made = await alice.client.call<{ keyId: string; fingerprint: string; recoveryKey: string }>('recovery.create', { orgId });
+    expect(made.recoveryKey).toMatch(/^DSRK(-[0-9A-HJKMNP-TV-Z]{1,5})+$/);
+    // The cloud never sees the private half.
+    const stored = JSON.stringify(await t.cloud.deps.owner.query('SELECT * FROM org_recovery_keys'));
+    expect(stored).not.toContain(made.recoveryKey.split('-').slice(1).join(''));
+
+    // Alice's daemon wraps every epoch it holds for the new key as it syncs.
+    const end = Date.now() + 20_000;
+    for (;;) {
+      await alice.client.call('sync.now', { projectId });
+      const s = await alice.client.call<{ key: { fingerprint: string } | null; coverage: { epochs: number; covered: number } }>('recovery.status', { orgId });
+      if (s.coverage.epochs > 0 && s.coverage.covered === s.coverage.epochs) {
+        expect(s.key?.fingerprint).toBe(made.fingerprint);
+        break;
+      }
+      if (Date.now() > end) throw new Error(`recovery grants not written: ${JSON.stringify(s)}`);
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    expect((await status(alice)).recovery).toEqual({ fingerprint: made.fingerprint, covered: true, problem: null });
+    await mark(alice, 'A3', 'before-loss');
+    await alice.client.call('sync.now', { projectId });
+    expect((await status(alice)).pending).toBe(0);
+    const history = (await events(alice)).filter((e) => e.origin === 'local').map((e) => e.eventId);
+    const epochs = (await status(alice)).keyEpoch;
+
+    // The laptop is lost: its daemon is gone and Alice revokes it from the web.
+    const oldDevices = ((await t.call('GET', '/v1/me/devices', { cookie: alice.user.cookie })).json as Array<{ id: string }>).map((d) => d.id);
+    alice.client.close();
+    await alice.daemon.close();
+    devs.splice(devs.indexOf(alice), 1);
+    for (const id of oldDevices) await t.call('POST', `/v1/me/devices/${id}/revoke`, { cookie: alice.user.cookie });
+
+    const fresh = await startDev('alice-new', alice.user, directUrl);
+    await login(fresh);
+    await fresh.client.call('membership.refresh');
+
+    // A typo, or some other key, is refused before anything changes.
+    const typo = made.recoveryKey.slice(0, -1) + (made.recoveryKey.endsWith('0') ? '1' : '0');
+    await expect(fresh.client.call('recovery.restore', { orgId, recoveryKey: typo })).rejects.toMatchObject({ code: 'invalid_input', message: expect.stringContaining('typo') });
+    const { generateRecoveryKey } = await import('@devsync/crypto');
+    await expect(fresh.client.call('recovery.restore', { orgId, recoveryKey: generateRecoveryKey().text })).rejects.toMatchObject({ code: 'invalid_input' });
+
+    // Lowercase with spaces is how people type it.
+    const restored = await fresh.client.call<{ fingerprint: string; projects: Array<{ projectId: string; restored: number[]; skipped: number }> }>(
+      'recovery.restore', { orgId, recoveryKey: made.recoveryKey.toLowerCase().replace(/-/g, ' ') },
+    );
+    expect(restored.fingerprint).toBe(made.fingerprint);
+    expect(restored.projects).toEqual([{ projectId, restored: Array.from({ length: epochs ?? 0 }, (_, i) => i + 1), skipped: 0 }]);
+    const audits = await t.cloud.deps.owner.query<{ n: number }>("SELECT count(*)::int AS n FROM audit_logs WHERE action = 'sync.key_recovered' AND project_id = $1", [projectId]);
+    expect(audits[0]?.n).toBe(epochs);
+
+    fresh.repo = join(base, 'repo-a2');
+    git('clone', '-q', alice.repo, fresh.repo);
+    await fresh.client.call('project.bind', { projectId, repoRoot: fresh.repo });
+    const end2 = Date.now() + 20_000;
+    for (;;) {
+      await fresh.client.call('sync.now', { projectId }).catch(() => undefined);
+      const mine = new Set((await events(fresh)).map((e) => e.eventId));
+      if (history.every((id) => mine.has(id))) break;
+      if (Date.now() > end2) throw new Error(`history not restored: ${JSON.stringify(await status(fresh))}`);
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    const st = await status(fresh);
+    expect(st.rejected).toBe(0);
+    expect(await hasMark(fresh, 'before-loss')).toBe(true);
+    // The lost device held the current key, so the new device moved the project to a new one it alone holds.
+    expect(st.keyEpoch).toBe((epochs ?? 0) + 1);
   });
 });

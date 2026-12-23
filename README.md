@@ -87,6 +87,7 @@ That's it. Restart Claude Code sessions in the repository to pick up the hooks. 
 |---|---|
 | `devsync status` | Daemon and sign-in state |
 | `devsync sync` | Refresh memberships, push and pull every project now (it also happens on its own) |
+| `devsync recovery create\|status\|restore --org <id>` | Organization recovery key: make it (owners; shown once), see its coverage, or get project keys back on a new device after losing every one (the key is read from stdin) |
 | `devsync update` | Review your Work Update draft in `$EDITOR`; save to publish (`--show` to print it) |
 | `devsync decision list` / `approve <D-ref>` | Decisions agents proposed; approvals are signed by your device |
 | `devsync conflicts` / `conflicts resolve <C-ref>` | Conflicts between agents, on this machine or across the team |

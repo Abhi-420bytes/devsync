@@ -80,6 +80,12 @@ const CASES: Record<string, Case> = {
   'GET /v1/auth/oauth/:provider/callback': () => ({ url: '/v1/auth/oauth/github/callback?code=x&state=y' }),
   'GET /v1/me/oauth': () => ({ url: '/v1/me/oauth' }),
   'DELETE /v1/me/oauth/:provider': () => ({ url: '/v1/me/oauth/github' }),
+  'POST /v1/orgs/:orgId/recovery-key': (fx) => ({ url: `/v1/orgs/${fx.orgA}/recovery-key`, body: { keyId: RANDOM, publicKey: 'AAAA', signature: 'AAAA' } }),
+  'GET /v1/orgs/:orgId/recovery-key': (fx) => ({ url: `/v1/orgs/${fx.orgA}/recovery-key` }),
+  'GET /v1/orgs/:orgId/recovery-grants': (fx) => ({ url: `/v1/orgs/${fx.orgA}/recovery-grants` }),
+  'GET /v1/sync/projects/:projectId/recovery': (fx) => ({ url: `/v1/sync/projects/${fx.projectA}/recovery` }),
+  'POST /v1/sync/projects/:projectId/recovery-grants': (fx) => ({ url: `/v1/sync/projects/${fx.projectA}/recovery-grants`, body: { keyId: RANDOM, grants: [{ epoch: 1, ephemeralPublicKey: 'AAAA', box: 'AAAA', sig: 'AAAA' }] } }),
+  'POST /v1/sync/projects/:projectId/keys/:epoch/recover': (fx) => ({ url: `/v1/sync/projects/${fx.projectA}/keys/1/recover`, body: { grant: { deviceId: RANDOM, ephemeralPublicKey: 'AAAA', box: 'AAAA', sig: 'AAAA' } } }),
   'POST /v1/invitations/decline': (fx) => ({ url: '/v1/invitations/decline', body: { token: fx.extra.invitationTokenForViewer } }),
 };
 
