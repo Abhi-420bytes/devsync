@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { DEFAULT_RATE_LIMITS } from '@devsync/cloud';
 import { ORIGIN, PASSWORD, loginDevice, sessionCookie, signup, startCloud, tokenFrom, type TestCloud } from './harness.js';
@@ -115,10 +118,38 @@ describe('HTTP hardening', () => {
     expect((await t.call('POST', '/v1/auth/login', { body: '{bad', headers: { 'content-type': 'application/json' } })).status).toBe(400);
   });
 
-  it('serves the device page with a strict CSP and no inline script', async () => {
-    const r = await t.cloud.app.inject({ method: 'GET', url: '/device' });
-    expect(r.headers['content-security-policy']).toContain("script-src 'self'");
-    expect(r.body).not.toMatch(/<script>(?!<\/script>)/);
+  it('serves the cloud pages of the dashboard export, with a hashed CSP, and nothing else', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'devsync-site-'));
+    for (const page of ['device', 'login', 'p/_']) {
+      mkdirSync(join(root, page), { recursive: true });
+      writeFileSync(join(root, page, 'index.html'), `<!DOCTYPE html><html><body>${page}<script>self.x=1</script><script src="/_next/static/a.js"></script></body></html>`);
+    }
+    writeFileSync(join(root, '404.html'), '<!DOCTYPE html><html><body>missing</body></html>');
+    const site = await startCloud({}, { webRoot: root });
+    try {
+      for (const url of ['/device', '/device/', '/login/']) {
+        const r = await site.cloud.app.inject({ method: 'GET', url });
+        expect(r.statusCode).toBe(200);
+        expect(r.headers['content-security-policy']).toMatch(/script-src 'self' 'sha256-[A-Za-z0-9+/=]+'/);
+        expect(r.headers['content-security-policy']).not.toContain('unsafe-inline');
+        expect(r.headers['x-frame-options']).toBe('DENY');
+      }
+      // Project content pages exist in the export but are local-only: the cloud never serves them.
+      const local = await site.cloud.app.inject({ method: 'GET', url: '/p/_/' });
+      expect([local.statusCode, local.body]).toEqual([404, expect.stringContaining('missing')]);
+      expect((await site.cloud.app.inject({ method: 'GET', url: '/config.json' })).json()).toEqual({ target: 'cloud' });
+      // API paths still answer JSON.
+      expect(await site.call('GET', '/v1/nope')).toMatchObject({ status: 404, json: { error: { code: 'not_found' } } });
+    } finally {
+      await site.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('says the dashboard is not built when there is no export', async () => {
+    const r = await t.cloud.app.inject({ method: 'GET', url: '/login/' });
+    expect(r.statusCode).toBe(503);
+    expect(r.headers['content-security-policy']).toContain("default-src 'none'");
   });
 });
 

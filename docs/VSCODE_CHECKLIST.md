@@ -48,6 +48,10 @@ Tick each one, and note anything that looks wrong.
 - [ ] The Update is listed under **Updates**. Right-clicking it gives **Retract Update**, and afterwards it shows as retracted.
 - [ ] *(Optional)* In the panel's webview developer tools (**Developer: Open Webview Developer Tools**), the console shows no Content-Security-Policy errors.
 
+**Dashboard (Phase 7)**
+- [ ] With the dashboard built (`pnpm build:web`) and the daemon started by `devsync daemon`, the globe button on **Overview** (or **DevSync: Open the Dashboard**) opens your browser, signs in, and shows your projects. The address bar has no `#code=` left in it.
+- [ ] **DevSync: Manage Devices** opens the cloud's Devices page when you are signed in to the cloud, and says there are no cloud devices with a local development identity.
+
 **Robustness**
 - [ ] Stopping the daemon (`kill` its pid, or `devsync status` for the pid) switches the status bar to offline within the refresh interval. Starting it again recovers without reloading the window.
 - [ ] Nothing in the Output or Developer Tools console shows extension errors during these steps.

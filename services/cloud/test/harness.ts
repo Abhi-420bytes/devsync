@@ -22,7 +22,7 @@ export interface Res {
 
 const unlimited = Object.fromEntries(Object.keys(DEFAULT_RATE_LIMITS).map((k) => [k, { capacity: 1e9, perSecond: 1e9 }])) as CloudConfig['rateLimits'];
 
-export async function startCloud(overrides: Partial<CloudConfig> = {}): Promise<TestCloud> {
+export async function startCloud(overrides: Partial<CloudConfig> = {}, opts: { webRoot?: string } = {}): Promise<TestCloud> {
   const key = generateSigningKeyPair();
   const config: CloudConfig = {
     publicUrl: ORIGIN,
@@ -36,7 +36,7 @@ export async function startCloud(overrides: Partial<CloudConfig> = {}): Promise<
   };
   const db = await openPglite();
   const mailer = new MemoryMailer();
-  const cloud = await createCloud({ config, db, mailer, logger: createLogger({ name: 'test', level: 'silent' }) });
+  const cloud = await createCloud({ config, db, mailer, logger: createLogger({ name: 'test', level: 'silent' }), ...opts });
   return {
     cloud,
     mailer,

@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createLogger } from '@devsync/core';
 import { generateSigningKeyPair } from '@devsync/crypto';
 import { openPglite, openPostgres } from '@devsync/db-cloud';
@@ -50,7 +51,9 @@ const mailSetting = env['DEVSYNC_CLOUD_MAIL'] ?? 'console';
 const mailer: Mailer = mailSetting.startsWith('file:') ? new FileMailer(mailSetting.slice(5)) : new ConsoleMailer();
 const db = env['DATABASE_URL'] ? openPostgres(env['DATABASE_URL']) : await openPglite(join(dataDir, 'pgdata'));
 
-const cloud = await createCloud({ config, db, mailer, logger: log });
+/** The dashboard's static export (`pnpm --filter @devsync/web build`). */
+const webRoot = env['DEVSYNC_WEB_ROOT'] ?? fileURLToPath(new URL('../../../apps/web/out', import.meta.url));
+const cloud = await createCloud({ config, db, mailer, logger: log, webRoot });
 await cloud.app.listen({ port, host: env['DEVSYNC_CLOUD_HOST'] ?? '127.0.0.1' });
 log.info({ publicUrl }, 'DevSync Cloud listening');
 if (!config.secureCookies) log.warn('Running over plain HTTP: development only');

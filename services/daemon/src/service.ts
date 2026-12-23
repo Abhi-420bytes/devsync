@@ -543,6 +543,12 @@ export class DaemonService implements ProjectAccess {
   }
 
   /** Authorize, then return the open project. Non-members get not_found; members without the permission get forbidden. */
+  /** The newest local event sequence of a project the caller may read (the dashboard's live stream polls this). */
+  latestSeq(projectId: string): number {
+    const p = this.project(projectId, 'project.read');
+    return p.db.prepare<[], { n: number | null }>('SELECT max(local_seq) AS n FROM events').get()?.n ?? 0;
+  }
+
   private project(projectId: string, action: Action): OpenProject {
     const { principal } = this.principal();
     const binding = this.control.getBinding(projectId);

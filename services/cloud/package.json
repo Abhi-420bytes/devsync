@@ -13,6 +13,7 @@
     "@devsync/crypto": "workspace:*",
     "@devsync/db-cloud": "workspace:*",
     "@devsync/shared-types": "workspace:*",
+    "@devsync/web-static": "workspace:*",
     "@fastify/cookie": "^11.1.6",
     "fastify": "^5.12.10",
     "zod": "^4.6.7"

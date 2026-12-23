@@ -3,7 +3,7 @@ import globals from 'globals';
 import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
-  { ignores: ['**/node_modules/**', '**/dist/**', '**/coverage/**', '**/*.vsix'] },
+  { ignores: ['**/node_modules/**', '**/dist/**', '**/coverage/**', '**/*.vsix', 'apps/web/out/**', 'apps/web/.next/**', 'apps/web/next-env.d.ts'] },
   js.configs.recommended,
   ...tseslint.configs.strict,
   {
@@ -25,6 +25,11 @@ export default tseslint.config(
     // The Work Update panel's script runs in a VS Code webview (a browser), not in Node.
     files: ['apps/vscode-extension/media/**/*.js'],
     languageOptions: { globals: { ...globals.browser, acquireVsCodeApi: 'readonly' }, sourceType: 'script' },
+  },
+  {
+    // The dashboard (Next.js static export) runs in the browser.
+    files: ['apps/web/**/*.{ts,tsx}'],
+    languageOptions: { globals: globals.browser },
   },
   {
     files: ['**/test/**', 'tests/**'],

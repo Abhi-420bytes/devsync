@@ -93,22 +93,22 @@
       },
       {
         "command": "devsync.resolveConflict",
-        "title": "Resolve Conflict…",
+        "title": "Resolve Conflict\u2026",
         "category": "DevSync"
       },
       {
         "command": "devsync.breakLock",
-        "title": "Break Lock…",
+        "title": "Break Lock\u2026",
         "category": "DevSync"
       },
       {
         "command": "devsync.approveDecision",
-        "title": "Approve Decision…",
+        "title": "Approve Decision\u2026",
         "category": "DevSync"
       },
       {
         "command": "devsync.rejectDecision",
-        "title": "Reject Decision…",
+        "title": "Reject Decision\u2026",
         "category": "DevSync"
       },
       {
@@ -124,6 +124,17 @@
       {
         "command": "devsync.openFile",
         "title": "Open File",
+        "category": "DevSync"
+      },
+      {
+        "command": "devsync.openDashboard",
+        "title": "Open the Dashboard",
+        "category": "DevSync",
+        "icon": "$(globe)"
+      },
+      {
+        "command": "devsync.manageDevices",
+        "title": "Manage Devices",
         "category": "DevSync"
       }
     ],
@@ -232,6 +243,11 @@
         {
           "command": "devsync.searchMemory",
           "when": "view == devsync.memory",
+          "group": "navigation"
+        },
+        {
+          "command": "devsync.openDashboard",
+          "when": "view == devsync.overview",
           "group": "navigation"
         }
       ],

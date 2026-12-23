@@ -888,5 +888,52 @@ The local schema relies on CHECK constraints, FTS5 virtual tables, append-only a
   - *Confirmation.* Publishing and discarding are confirmed in a native modal dialog outside the webview, so a compromised webview can't publish on its own.
 - **Editor saves.** `onDidSaveTextDocument` sends `editor.saved` (real path) for files inside the bound project, so the watcher records the change as `human` (Test 6). It can be turned off with `devsync.reportEditorSaves`.
 - **Notifications** poll `notifications.list`. The first check for a project only records a starting point, so history isn't replayed. Each notification is shown once, at most 3 toasts per check.
-- **Not in Phase 6:** *Manage Devices* and *Open Dashboard* need the web dashboard (Phase 7).
+- **Added in Phase 7:** *Open Dashboard* (a one-time link from the daemon) and *Manage Devices* (the cloud devices page, for a cloud identity only). See §21.10.
 - **Tests.** The extension tests run the unchanged extension under Vitest, with a recording stand-in for `vscode` aliased in `vitest.config.ts`, against a real daemon, hooks and git repository. Running inside a real VS Code (`@vscode/test-electron`) would need a separate VS Code download; that is covered by the manual checklist ([docs/VSCODE_CHECKLIST.md](VSCODE_CHECKLIST.md)) and can be automated in Phase 9.
+
+### 21.10 Web dashboard (Phase 7)
+- **One app, one build, two targets.** `apps/web` (Next.js 16, static export, Tailwind 4, small shadcn-style components in the repository) is built once into `apps/web/out`.
+  - The daemon serves the **local target**: `/`, `/auth/` and `/p/<project>/…`.
+  - The cloud serves the **cloud target**: `/`, `/login/`, `/register/`, `/verify-email/`, `/forgot-password/`, `/reset-password/`, `/device/`, `/invite/`, `/account/…`, `/orgs/…` and `/projects/…`.
+  - Each server answers every other path with the 404 page. The cloud never serves project content pages, and the daemon never serves account pages.
+  - A page knows its target from `/config.json`, which each server answers for itself.
+- **Ids in paths.** A static export can't know project or org ids in advance, so each id page is exported once, with the id `_` (`generateStaticParams`, `dynamicParams = false`).
+  - The shared server code (`packages/web-static`) maps a UUID in an id segment (`p`, `orgs`, `projects`) to `_`. This covers the HTML and the RSC segment files used by client navigation.
+  - Anything that isn't a UUID isn't mapped, so it gets the 404 page.
+  - Pages read the id from the address bar after mount. Reading it during render would differ from the exported HTML and break hydration.
+- **CSP without `unsafe-inline`.** The export has inline bootstrap scripts. The server hashes each HTML file's inline scripts (SHA-256) when serving it and allows exactly those.
+  - The policy is otherwise `script-src 'self'`, `style-src 'self'`, `connect-src 'self'`, `frame-ancestors 'none'`, `base-uri 'none'`, `object-src 'none'`.
+  - Components use classes only (no `style` attributes).
+  - Every response also gets `nosniff`, `no-referrer`, `X-Frame-Options: DENY`, and COOP/CORP `same-origin`. HTML is `no-store`; `/_next/static/` is cached as immutable.
+- **Local dashboard server** (`services/daemon/src/dashboard.ts`, started by `devsync daemon` on 127.0.0.1:7341 by default, or a free port if that one is taken):
+  - *Sign-in.* `devsync dashboard` (person-only, refused inside Claude Code) asks the daemon for a one-time code: 32 random bytes, kept as a hash, valid two minutes, single use. It opens `http://127.0.0.1:<port>/auth/#code=…`.
+    - The code is in the fragment, so it never appears in a request line or a log. The page posts it to `/api/session` and removes it from history.
+    - Failed exchanges are rate-limited (20 a minute).
+    - A good code becomes an 8-hour session cookie: `HttpOnly; SameSite=Strict; Path=/`, stored as a hash, held in memory and ended by a daemon restart or sign-out.
+  - *Request checks.* The Host header must be `127.0.0.1:<port>` or `localhost:<port>` (DNS rebinding answers 421).
+    - Every API call is a `POST` with a JSON content type, the dashboard's own `Origin`, and `Sec-Fetch-Site: same-origin` when the browser sends it.
+    - There is no CORS. Bodies are capped at 256 KiB.
+  - *API.* `POST /api/<method>` reaches only an allow-list of daemon methods: reads, decisions, conflicts, locks, settings, Work Updates, verify. Hooks, MCP, raw events and identity changes are not reachable from a browser.
+    - Every call goes through the same authorization as the CLI. Unknown and other people's projects answer the same "Not found".
+  - *Live updates.* `GET /api/stream?projectId=` is server-sent events: `change` when the project's event log grows, checked every second. Pages reload their data with a 0.5 s debounce.
+- **Deviation from §15: admin pages link out instead of proxying.** §15 had the local dashboard proxy org and account admin through the daemon's device credential.
+  - Built instead: the local Members and Security pages link to the cloud pages, which need a real browser sign-in.
+  - A stolen local dashboard session therefore can't manage members or devices, and the cloud sign-in acts as the step-up for sensitive actions.
+  - The VS Code commands *Open Dashboard* and *Manage Devices* follow the same split.
+- **Cloud pages** replace the temporary Phase 2 HTML pages (`services/cloud/src/pages/pages.ts` is gone).
+  - `createCloud({ webRoot })` serves the export. `pnpm cloud` uses `apps/web/out`, or `DEVSYNC_WEB_ROOT`.
+  - Without an export the pages answer 503 "not built", and the API is unaffected. API paths under `/v1/` still answer JSON 404s.
+  - Pages use the existing browser session cookie and Origin check. A signed-out visit goes to `/login/?next=…`, and only same-site paths are followed.
+  - Another user's org or project shows the same "Not found" as a random id.
+  - Email and device links carry their token in the fragment, which is removed from history once read.
+- **Confirmations.** Approving or rejecting decisions, resolving conflicts, breaking locks, publishing, discarding or retracting Work Updates, revoking devices or sessions, and removing members all open a modal `<dialog>` first.
+- **Known risks.**
+  - Browsers don't isolate cookies by port, so another local server on 127.0.0.1 could receive the dashboard cookie if the browser visits it. That needs a malicious program running as the same OS user (§16, out of scope).
+  - Sessions live in memory, so a daemon restart signs the dashboard out.
+- **Tests.**
+  - `services/daemon/test/dashboard.test.ts` (9) covers the server's checks over raw HTTP.
+  - `packages/web-static` (5) covers serving, mapping and CSP.
+  - `apps/web/test/e2e.test.ts` (13) drives the real export in the installed Chrome (playwright-core, `channel: 'chrome'`, no browser download) against a real daemon and a real cloud on PGlite.
+    - It fails on any CSP refusal or React hydration error in the console.
+    - It is skipped with a warning when no Chrome or Chromium is found, unless `DEVSYNC_E2E=required`.
+  - `pnpm check` builds the export first.

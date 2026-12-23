@@ -244,6 +244,24 @@ export class DevSyncExtension implements ViewCtx {
     reg('devsync.approveDecision', (n: Node) => this.decide(n, 'approved'));
     reg('devsync.rejectDecision', (n: Node) => this.decide(n, 'rejected'));
     reg('devsync.openFile', (path: string) => this.openFile(path));
+    reg('devsync.openDashboard', () => this.openDashboard());
+    reg('devsync.manageDevices', () => this.manageDevices());
+  }
+
+  /** The local web dashboard: the daemon makes a one-time sign-in link (two minutes, single use). */
+  private async openDashboard(): Promise<void> {
+    const r = await this.conn.call<{ url: string }>('dashboard.open');
+    await vscode.env.openExternal(vscode.Uri.parse(r.url));
+  }
+
+  /** Devices are managed in the cloud dashboard, behind a real browser sign-in (never through this device's token). */
+  private async manageDevices(): Promise<void> {
+    const me = this.me;
+    if (me?.kind !== 'cloud' || !me.cloudUrl) {
+      void vscode.window.showInformationMessage('This computer uses a local development identity; there are no cloud devices to manage.');
+      return;
+    }
+    await vscode.env.openExternal(vscode.Uri.parse(`${me.cloudUrl.replace(/\/$/, '')}/account/devices/`));
   }
 
   private async menu(): Promise<void> {
@@ -261,6 +279,8 @@ export class DevSyncExtension implements ViewCtx {
               { label: '$(terminal) Connect Claude Code to DevSync in this folder', cmd: 'devsync.initClaude' },
             ]
             : [{ label: '$(link) Bind this folder to a project', cmd: 'devsync.bindProject' }]),
+          { label: '$(globe) Open the dashboard', cmd: 'devsync.openDashboard' },
+          ...(this.me.kind === 'cloud' ? [{ label: '$(device-desktop) Manage devices', cmd: 'devsync.manageDevices' }] : []),
           { label: '$(repo) Switch project', cmd: 'devsync.switchProject' },
           { label: '$(refresh) Refresh', cmd: 'devsync.refresh' },
           { label: '$(sign-out) Sign out', cmd: 'devsync.signOut' },

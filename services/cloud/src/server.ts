@@ -11,7 +11,7 @@ import { deviceRoutes } from './modules/devices.js';
 import { invitationRoutes } from './modules/invitations.js';
 import { orgRoutes } from './modules/orgs.js';
 import { projectRoutes } from './modules/projects.js';
-import { registerPages } from './pages/pages.js';
+import { registerSite } from './pages/site.js';
 
 export interface Cloud {
   app: FastifyInstance;
@@ -24,7 +24,7 @@ export interface Cloud {
   close(): Promise<void>;
 }
 
-export async function createCloud(opts: { config: CloudConfig; db: SqlDatabase; mailer: Mailer; logger?: Logger; sweepEveryMs?: number }): Promise<Cloud> {
+export async function createCloud(opts: { config: CloudConfig; db: SqlDatabase; mailer: Mailer; logger?: Logger; sweepEveryMs?: number; webRoot?: string }): Promise<Cloud> {
   await migrateCloud(opts.db);
   const limiters = Object.fromEntries(
     Object.entries(opts.config.rateLimits).map(([k, v]) => [k, new RateLimiter(v.capacity, v.perSecond)]),
@@ -41,7 +41,7 @@ export async function createCloud(opts: { config: CloudConfig; db: SqlDatabase; 
   const routes = [...authRoutes(deps), ...deviceRoutes(deps), ...orgRoutes(deps), ...projectRoutes(deps), ...invitationRoutes(deps)];
   const registered: Array<{ method: string; url: string }> = [];
   const app = await buildApp(deps, routes, (method, url) => registered.push({ method, url }));
-  registerPages(app);
+  registerSite(app, opts.webRoot);
   await app.ready();
 
   const sweep = async () => {

@@ -1,6 +1,7 @@
 import { chmodSync, existsSync, lstatSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { connect, createServer, type Socket } from 'node:net';
 import { DevSyncError, createLogger, type Logger } from '@devsync/core';
+import { Dashboard } from './dashboard.js';
 import { resolvePaths, type DaemonPaths } from './paths.js';
 import { INVALID_REQUEST, MAX_MESSAGE_BYTES, METHOD_NOT_FOUND, PARSE_ERROR, toRpcError, type RpcResponse } from './protocol.js';
 import { DaemonService } from './service.js';
@@ -9,6 +10,8 @@ export interface RunningDaemon {
   paths: DaemonPaths;
   /** The service behind the socket, for tests and embedders (waiting on the watcher, verification runs). */
   service: DaemonService;
+  /** The local dashboard's origin, when it is on. */
+  dashboardUrl: string | null;
   close(): Promise<void>;
 }
 
@@ -79,13 +82,33 @@ function handleLine(service: DaemonService, socket: Socket, line: string, log: L
  * `watch` turns on the human-change watcher (Test 6): on for `devsync daemon`, off by default for embedders and
  * tests that write repository files directly.
  */
-export async function startDaemon(opts: { home?: string; logger?: Logger; watch?: boolean } = {}): Promise<RunningDaemon> {
+export async function startDaemon(opts: { home?: string; logger?: Logger; watch?: boolean; dashboard?: { port: number; webRoot: string | null } } = {}): Promise<RunningDaemon> {
   const paths = resolvePaths(opts.home);
   const log = opts.logger ?? createLogger({ name: 'devsync-daemon' });
   ensurePrivateDir(paths.home);
   await clearStaleSocket(paths.socketPath);
 
   const service = new DaemonService(paths, log, { watch: opts.watch ?? false });
+  // The local dashboard (§15): off unless asked for, like the watcher.
+  let dashboard: Dashboard | null = null;
+  if (opts.dashboard) {
+    dashboard = new Dashboard({
+      methods: service.methods,
+      latestSeq: (id) => service.latestSeq(id),
+      cloudUrl: () => {
+        const me = service.methods['identity.whoami']?.(undefined) as { kind?: string; cloudUrl?: string | null } | null;
+        return me?.kind === 'cloud' ? me.cloudUrl ?? null : null;
+      },
+      log,
+    }, opts.dashboard.webRoot);
+    await dashboard.start(opts.dashboard.port);
+    log.info({ url: dashboard.origin }, 'dashboard listening');
+  }
+  const board = dashboard;
+  service.methods['dashboard.open'] = () => {
+    if (!board) throw new DevSyncError('unavailable', 'The dashboard is off in this daemon; it runs with `devsync daemon`');
+    return board.open();
+  };
   const sockets = new Set<Socket>();
   const server = createServer((socket) => {
     sockets.add(socket);
@@ -124,9 +147,11 @@ export async function startDaemon(opts: { home?: string; logger?: Logger; watch?
   return {
     paths,
     service,
+    dashboardUrl: dashboard?.origin ?? null,
     close: async () => {
       if (closed) return;
       closed = true;
+      await dashboard?.close();
       for (const s of sockets) s.destroy();
       await new Promise<void>((resolve) => server.close(() => resolve()));
       service.close();

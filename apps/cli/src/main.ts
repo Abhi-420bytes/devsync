@@ -2,13 +2,15 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { DevSyncError, isDevSyncError } from '@devsync/core';
 import { DaemonClient, resolvePaths, startDaemon } from '@devsync/daemon';
 
 const USAGE = `devsync <command>
 
-  daemon                                     run the local daemon in the foreground
+  daemon [--port <n>]                        run the local daemon in the foreground, with the dashboard on 127.0.0.1 (default port 7341)
+  dashboard [--no-open]                      open the local dashboard in your browser (prints a one-time sign-in link)
   status                                     show daemon and identity status
   login [--cloud <url>] [--device <name>]    sign this machine in to DevSync Cloud (default $DEVSYNC_CLOUD_URL or http://localhost:8787)
   logout                                     sign out and revoke this device
@@ -66,6 +68,8 @@ const { values, positionals } = parseArgs({
     file: { type: 'string' },
     since: { type: 'string' },
     note: { type: 'string' },
+    port: { type: 'string' },
+    'no-open': { type: 'boolean', default: false },
     json: { type: 'boolean', default: false },
     help: { type: 'boolean', short: 'h', default: false },
   },
@@ -131,10 +135,24 @@ async function main(): Promise<void> {
   }
   switch (cmd) {
     case 'daemon': {
-      const d = await startDaemon({ watch: true });
+      const port = values.port === undefined ? 7341 : Number(values.port);
+      if (!Number.isInteger(port) || port < 0 || port > 65535) throw new UsageError('--port must be a port number');
+      const webRoot = process.env['DEVSYNC_WEB_ROOT'] ?? fileURLToPath(new URL('../../web/out', import.meta.url));
+      const d = await startDaemon({ watch: true, dashboard: { port, webRoot } });
+      if (d.dashboardUrl) console.log(`dashboard on ${d.dashboardUrl} (sign in with: devsync dashboard)`);
       const stop = () => void d.close().then(() => process.exit(0));
       process.once('SIGINT', stop);
       process.once('SIGTERM', stop);
+      return;
+    }
+    case 'dashboard': {
+      personOnly('Opening the dashboard');
+      const { url } = await withClient((c) => c.call<{ url: string; expiresInSec: number }>('dashboard.open'));
+      if (!values['no-open']) {
+        const opener = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'explorer' : 'xdg-open';
+        spawnSync(opener, [url], { stdio: 'ignore' });
+      }
+      print({ url }, () => `${values['no-open'] ? 'Open' : 'Opened'} the dashboard. If it didn't open, use this one-time link within 2 minutes:\n${url}`);
       return;
     }
     case 'status': {

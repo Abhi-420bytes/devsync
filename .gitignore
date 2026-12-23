@@ -8,3 +8,7 @@ coverage/
 .DS_Store
 .env*
 *.vsix
+apps/web/out/
+apps/web/.next/
+apps/web/next-env.d.ts
+*.tsbuildinfo

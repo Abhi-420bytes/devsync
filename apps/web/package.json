@@ -1,0 +1,27 @@
+{
+  "name": "@devsync/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "next build",
+    "dev": "next dev -p 3100"
+  },
+  "dependencies": {
+    "next": "16.5.3",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@devsync/cloud": "workspace:*",
+    "@devsync/core": "workspace:*",
+    "@devsync/crypto": "workspace:*",
+    "@devsync/daemon": "workspace:*",
+    "@devsync/db-cloud": "workspace:*",
+    "@tailwindcss/postcss": "4.3.5",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "playwright-core": "1.66.1",
+    "tailwindcss": "4.3.5"
+  }
+}

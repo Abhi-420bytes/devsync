@@ -12,7 +12,7 @@ import type { StoredEvent } from '@devsync/shared-types';
 import { activate, deactivate, type DevSyncExtension } from '../src/extension.js';
 import type { Node } from '../src/tree.js';
 import { toEdits } from '../src/updatePanel.js';
-import { Uri, fakeContext, harness, workspace, type FakePanel } from './fake-vscode.js';
+import { Uri, commands, fakeContext, harness, workspace, type FakePanel } from './fake-vscode.js';
 
 /**
  * Extension integration tests (Phase 6): the extension, unchanged, against a real daemon, real hooks and a real
@@ -426,6 +426,29 @@ describe('Work Update review panel (§20.3)', () => {
     harness.answers.push('Retract');
     await run('devsync.retractUpdate', mine);
     expect(view('updates').items.find((n) => n.ref === mine?.ref)?.description).toContain('retracted');
+  });
+});
+
+describe('web dashboard', () => {
+  it('opens the local dashboard with a one-time link, and devices only for a cloud identity', async () => {
+    client.close();
+    await daemon?.close();
+    daemon = await startDaemon({ home, logger: silent, watch: true, dashboard: { port: 0, webRoot: base } });
+    client = await DaemonClient.connect(daemon.paths.socketPath);
+    await startExtension();
+    await commands.executeCommand('devsync.openDashboard');
+    expect(harness.opened).toHaveLength(1);
+    expect(harness.opened[0]).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/auth\/#code=[A-Za-z0-9_-]{43}$/);
+    await commands.executeCommand('devsync.manageDevices');
+    expect(harness.opened).toHaveLength(1);
+    expect(harness.messages.at(-1)?.text).toContain('local development identity');
+  });
+
+  it('says so when the daemon runs without the dashboard', async () => {
+    await startExtension();
+    await commands.executeCommand('devsync.openDashboard');
+    expect(harness.opened).toHaveLength(0);
+    expect(harness.messages.some((m) => m.level === 'error' && m.text.includes('dashboard is off'))).toBe(true);
   });
 });
 
